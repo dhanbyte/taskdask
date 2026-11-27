@@ -188,10 +188,11 @@ export function ReturnsPage({ returns, clients, canManage, profileRole, onAdd, o
 
 export function ClientsPage({ clients, balances, shipments, ledgerEntries, canAdd, canRecordPayment, canManageWallet, onAdd, onRecordPayment, onWalletEntry, onEditClient, onManageLogin, onDeleteClient }: { clients: Client[]; balances: ClientBalance[]; shipments: Shipment[]; ledgerEntries: LedgerEntry[]; canAdd: boolean; canRecordPayment: boolean; canManageWallet: boolean; onAdd: () => void; onRecordPayment: (clientId: string, dueFromClient?: number) => void; onWalletEntry: (clientId: string, action: "wallet-credit" | "wallet-debit") => void; onEditClient: (client: Client) => void; onManageLogin: (client: Client) => void; onDeleteClient?: (client: Client) => void }) {
   const [selectedClientId, setSelectedClientId] = useState("");
-  const selectedClient = clients.find((client) => client.id === selectedClientId);
+  const activeClients = clients.filter((client) => client.active);
+  const selectedClient = activeClients.find((client) => client.id === selectedClientId);
   return <div className="page-stack">
-    <div className="page-toolbar"><div className="toolbar-description"><span className="eyebrow">CLIENT DIRECTORY</span><strong>{clients.length} active client{clients.length === 1 ? "" : "s"}</strong></div>{canAdd ? <button className="button button-primary" type="button" onClick={onAdd}><Plus size={17} />Add client</button> : null}</div>
-    <div className="client-grid">{clients.map((client) => {
+    <div className="page-toolbar"><div className="toolbar-description"><span className="eyebrow">CLIENT DIRECTORY</span><strong>{activeClients.length} active client{activeClients.length === 1 ? "" : "s"}</strong></div>{canAdd ? <button className="button button-primary" type="button" onClick={onAdd}><Plus size={17} />Add client</button> : null}</div>
+    <div className="client-grid">{activeClients.map((client) => {
       const balance = balances.find((row) => row.clientId === client.id);
       const clientShipments = shipments.filter((row) => row.clientId === client.id);
       const clientOrders = clientShipments.length;
@@ -208,9 +209,9 @@ export function ClientsPage({ clients, balances, shipments, ledgerEntries, canAd
             <div><small>{pending < 0 ? "Client credit" : "Pending from client"}</small><strong>{formatMoney(Math.abs(pending))}</strong></div>
           </div>
         </div>
-        <div className="client-card-footer"><span>{client.serviceFeePercent}% service fee</span>{canRecordPayment ? <button className="button button-secondary button-small client-payment-button" type="button" onClick={() => onRecordPayment(client.id, pending)}><ArrowDownLeft size={13} />Record payment</button> : <span className="active-label"><i className={client.active ? "" : "inactive"} />{client.active ? "Active" : "Inactive"}</span>}{onDeleteClient ? <button className="button button-secondary button-small danger-button" type="button" onClick={(event) => { event.stopPropagation(); onDeleteClient(client); }}><X size={13} />Delete</button> : null}</div>
+        <div className="client-card-footer"><span>{client.serviceFeePercent}% service fee</span>{canRecordPayment ? <button className="button button-secondary button-small client-payment-button" type="button" onClick={() => onRecordPayment(client.id, pending)}><ArrowDownLeft size={13} />Record payment</button> : <span className="active-label"><i />Active</span>}{onDeleteClient ? <button className="button button-secondary button-small danger-button" type="button" onClick={(event) => { event.stopPropagation(); onDeleteClient(client); }}><X size={13} />Archive</button> : null}</div>
       </article>;
-    })}{clients.length === 0 ? <div className="empty-card"><EmptyState title="No clients added yet" text="Add a client and panel to begin tracking orders and payments." action={canAdd ? onAdd : undefined} /></div> : null}</div>
+    })}{activeClients.length === 0 ? <div className="empty-card"><EmptyState title="No active clients" text={clients.length ? "All client records are archived. Their orders and payment history remain saved." : "Add a client and panel to begin tracking orders and payments."} action={canAdd ? onAdd : undefined} /></div> : null}</div>
     {selectedClient ? <ClientDetailsModal client={selectedClient} shipments={shipments.filter((shipment) => shipment.clientId === selectedClient.id)} ledgerEntries={ledgerEntries.filter((entry) => entry.clientId === selectedClient.id)} clientBalance={balances.find((balance) => balance.clientId === selectedClient.id)} canRecordPayment={canRecordPayment} canManageWallet={canManageWallet} canEdit={canAdd} onRecordPayment={(clientId, due) => { setSelectedClientId(""); onRecordPayment(clientId, due); }} onWalletEntry={(clientId, action) => { setSelectedClientId(""); onWalletEntry(clientId, action); }} onEditClient={(client) => { setSelectedClientId(""); onEditClient(client); }} onManageLogin={(client) => { setSelectedClientId(""); onManageLogin(client); }} onClose={() => setSelectedClientId("")} /> : null}
   </div>;
 }
