@@ -125,7 +125,7 @@ export async function loadWorkspaceSupabase(profile: UserProfile): Promise<Works
   const activeLedgerEntries = ledgerEntries.filter((entry) => clientIds.has(entry.clientId));
   const calculatedBalances = clients.map((client) => {
     const stored = balances.find((balance) => balance.clientId === client.id);
-    return { id: client.id, clientId: client.id, payable: stored?.payable ?? 0, receivable: stored?.receivable ?? 0, cash: stored?.cash ?? 0, updatedAt: stored?.updatedAt ?? null };
+    return { id: client.id, clientId: client.id, payable: stored?.payable ?? 0, receivable: stored?.receivable ?? 0, cash: stored?.cash ?? 0, walletBalance: stored?.walletBalance ?? 0, updatedAt: stored?.updatedAt ?? null };
   });
   return {
     clients,
@@ -230,6 +230,7 @@ export async function createLedgerEntrySupabase(profile: UserProfile, input: Omi
     p_payable_delta: input.payableDelta,
     p_receivable_delta: input.receivableDelta,
     p_cash_delta: input.cashDelta,
+    p_wallet_delta: input.walletDelta ?? 0,
     p_description: input.description,
     p_reference: input.reference || null,
     p_shipment_id: input.shipmentId || null,

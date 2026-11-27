@@ -419,7 +419,7 @@ export async function createShipment(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      const currentBalance = balanceSnapshot.exists() ? balanceSnapshot.data() : { payable: 0, receivable: 0, cash: 0 };
+      const currentBalance = balanceSnapshot.exists() ? balanceSnapshot.data() : { payable: 0, receivable: 0, cash: 0, walletBalance: 0 };
       if (amountDue > 0) {
         transaction.set(ledgerRef, {
           clientId: shipment.clientId,
@@ -427,11 +427,12 @@ export async function createShipment(
           orderNumber: shipment.orderNumber,
           type: "shipment_charge",
           amount: amountDue,
-          direction: "in",
+          direction: "out",
           payableDelta: 0,
-          receivableDelta: amountDue,
+          receivableDelta: 0,
           cashDelta: 0,
-          description: "Product amount added from label",
+          walletDelta: -amountDue,
+          description: "Product amount deducted from wallet for label",
           reference: shipment.awb,
           createdBy: profile.uid,
           createdAt: serverTimestamp(),
@@ -439,8 +440,9 @@ export async function createShipment(
         transaction.set(balanceRef, {
           clientId: shipment.clientId,
           payable: Number(currentBalance.payable ?? 0),
-          receivable: Number(currentBalance.receivable ?? 0) + amountDue,
+          receivable: Number(currentBalance.receivable ?? 0),
           cash: Number(currentBalance.cash ?? 0),
+          walletBalance: Number(currentBalance.walletBalance ?? 0) - amountDue,
           createdAt: currentBalance.createdAt ?? serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -524,13 +526,14 @@ export async function createLedgerEntry(
   const balanceRef = doc(db, "clientBalances", input.clientId);
   await runTransaction(db, async (transaction) => {
     const balanceSnapshot = await transaction.get(balanceRef);
-    const balance = balanceSnapshot.exists() ? balanceSnapshot.data() : { payable: 0, receivable: 0, cash: 0 };
+    const balance = balanceSnapshot.exists() ? balanceSnapshot.data() : { payable: 0, receivable: 0, cash: 0, walletBalance: 0 };
     transaction.set(entryRef, { ...input, createdBy: profile.uid, createdAt: serverTimestamp() });
     transaction.set(balanceRef, {
       clientId: input.clientId,
       payable: Number(balance.payable ?? 0) + input.payableDelta,
       receivable: Number(balance.receivable ?? 0) + input.receivableDelta,
       cash: Number(balance.cash ?? 0) + input.cashDelta,
+      walletBalance: Number(balance.walletBalance ?? 0) + (input.walletDelta ?? 0),
       createdAt: balance.createdAt ?? serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -553,12 +556,13 @@ export async function deleteLedgerEntry(id: string) {
   const balanceRef = doc(db, "clientBalances", entry.clientId);
   await runTransaction(db, async (transaction) => {
     const balanceSnapshot = await transaction.get(balanceRef);
-    const balance = balanceSnapshot.exists() ? balanceSnapshot.data() : { payable: 0, receivable: 0, cash: 0 };
+    const balance = balanceSnapshot.exists() ? balanceSnapshot.data() : { payable: 0, receivable: 0, cash: 0, walletBalance: 0 };
     transaction.set(balanceRef, {
       clientId: entry.clientId,
       payable: Number(balance.payable ?? 0) - Number(entry.payableDelta ?? 0),
       receivable: Number(balance.receivable ?? 0) - Number(entry.receivableDelta ?? 0),
       cash: Number(balance.cash ?? 0) - Number(entry.cashDelta ?? 0),
+      walletBalance: Number(balance.walletBalance ?? 0) - Number(entry.walletDelta ?? 0),
       createdAt: balance.createdAt ?? serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -607,15 +611,17 @@ export async function deleteShipment(id: string) {
   const receivableReduction = relatedEntries.docs.reduce((sum, item) => sum + Number(item.data().receivableDelta ?? 0), 0);
   const payableReduction = relatedEntries.docs.reduce((sum, item) => sum + Number(item.data().payableDelta ?? 0), 0);
   const cashReduction = relatedEntries.docs.reduce((sum, item) => sum + Number(item.data().cashDelta ?? 0), 0);
+  const walletReduction = relatedEntries.docs.reduce((sum, item) => sum + Number(item.data().walletDelta ?? 0), 0);
 
   await runTransaction(db, async (transaction) => {
     const balanceSnapshot = await transaction.get(balanceRef);
-    const balance = balanceSnapshot.exists() ? balanceSnapshot.data() : { payable: 0, receivable: 0, cash: 0 };
+    const balance = balanceSnapshot.exists() ? balanceSnapshot.data() : { payable: 0, receivable: 0, cash: 0, walletBalance: 0 };
     transaction.set(balanceRef, {
       clientId: shipment.clientId,
       payable: Number(balance.payable ?? 0) - payableReduction,
       receivable: Number(balance.receivable ?? 0) - receivableReduction,
       cash: Number(balance.cash ?? 0) - cashReduction,
+      walletBalance: Number(balance.walletBalance ?? 0) - walletReduction,
       createdAt: balance.createdAt ?? serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -660,26 +666,31 @@ export async function updateShipmentDetails(
   const { db } = requireFirebase();
   const shipmentRef = doc(db, "shipments", id);
   const ledgerRef = doc(collection(db, "ledgerEntries"));
+  const existingEntries = await getDocs(query(collection(db, "ledgerEntries"), where("shipmentId", "==", id)));
+  const legacyReceivableMode = existingEntries.docs.some((entry) => entry.data().type === "shipment_charge" && Number(entry.data().receivableDelta ?? 0) !== 0 && Number(entry.data().walletDelta ?? 0) === 0);
   await runTransaction(db, async (transaction) => {
     const shipmentSnapshot = await transaction.get(shipmentRef);
     if (!shipmentSnapshot.exists()) throw new Error("This shipment no longer exists.");
     const current = { id, ...shipmentSnapshot.data() } as Shipment;
     const amountDelta = shipmentAmount(patch.items) - shipmentAmount(current.items ?? []);
+    const receivableDelta = legacyReceivableMode ? amountDelta : 0;
+    const walletDelta = legacyReceivableMode ? 0 : -amountDelta;
     const balanceRef = doc(db, "clientBalances", current.clientId);
     const balanceSnapshot = current.clientAmountPosted && amountDelta !== 0 ? await transaction.get(balanceRef) : null;
     transaction.update(shipmentRef, { ...patch, updatedAt: serverTimestamp() });
     if (current.clientAmountPosted && amountDelta !== 0 && balanceSnapshot) {
-      const currentBalance = balanceSnapshot.exists() ? balanceSnapshot.data() : { payable: 0, receivable: 0, cash: 0 };
+      const currentBalance = balanceSnapshot.exists() ? balanceSnapshot.data() : { payable: 0, receivable: 0, cash: 0, walletBalance: 0 };
       transaction.set(ledgerRef, {
         clientId: current.clientId,
         shipmentId: id,
         orderNumber: patch.orderNumber,
         type: "shipment_charge",
         amount: Math.abs(amountDelta),
-        direction: amountDelta > 0 ? "in" : "out",
+        direction: legacyReceivableMode ? amountDelta > 0 ? "in" : "out" : walletDelta < 0 ? "out" : "in",
         payableDelta: 0,
-        receivableDelta: amountDelta,
+        receivableDelta,
         cashDelta: 0,
+        walletDelta,
         description: "Shipment amount corrected",
         reference: current.awb,
         createdBy: current.createdBy,
@@ -688,8 +699,9 @@ export async function updateShipmentDetails(
       transaction.set(balanceRef, {
         clientId: current.clientId,
         payable: Number(currentBalance.payable ?? 0),
-        receivable: Number(currentBalance.receivable ?? 0) + amountDelta,
+        receivable: Number(currentBalance.receivable ?? 0) + receivableDelta,
         cash: Number(currentBalance.cash ?? 0),
+        walletBalance: Number(currentBalance.walletBalance ?? 0) + walletDelta,
         createdAt: currentBalance.createdAt ?? serverTimestamp(),
         updatedAt: serverTimestamp(),
       });

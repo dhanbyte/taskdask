@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Bell, ChevronDown, CircleUserRound, LayoutDashboard, LogOut, Menu, PackageCheck, PackageOpen, RefreshCw, RotateCcw, Search, ShieldCheck, UsersRound, WalletCards, X } from "lucide-react";
-import { clientPendingAmount, deleteClient, deleteLedgerEntry, deleteShipment, loadDailyActivity, loadWorkspace, normalizeAwb, updateReturnRecord, updateShipmentStatus } from "../lib/data";
+import { clientPendingAmount, deleteClient, deleteLedgerEntry, deleteShipment, loadDailyActivity, loadWorkspace, normalizeAwb, updateReturnRecord } from "../lib/data";
 import { demoWorkspaceData } from "../lib/demoData";
 import type { Client, LedgerEntry, ProductPriceDefault, ReturnRecord, Shipment, UserProfile, WorkspaceData, EvidenceFile } from "../lib/types";
 import { AddClientModal, ClientLoginModal, EditClientModal, EditShipmentModal, LedgerModal, MediaViewer, ReturnModal } from "./OperationModals";
@@ -41,13 +41,12 @@ export function Workspace({ user, profile, onLogout, demoMode = false }: { user:
   const [loginClient, setLoginClient] = useState<Client | null>(null);
   const [ledgerOpen, setLedgerOpen] = useState(false);
   const [ledgerClientId, setLedgerClientId] = useState("");
-  const [ledgerPresetAction, setLedgerPresetAction] = useState<"client-receipt" | "receivable" | undefined>();
+  const [ledgerPresetAction, setLedgerPresetAction] = useState<"client-receipt" | "receivable" | "wallet-credit" | "wallet-debit" | undefined>();
   const [ledgerReceiptDue, setLedgerReceiptDue] = useState(0);
   const [editingShipment, setEditingShipment] = useState<Shipment | null>(null);
   const [selectedEvidence, setSelectedEvidence] = useState<{ returnId: string; file: EvidenceFile } | null>(null);
   const [search, setSearch] = useState("");
   const [selectedDate, setSelectedDate] = useState(todayInputValue());
-  const [busyShipmentId, setBusyShipmentId] = useState("");
   const dailyRequestId = useRef(0);
   const canManage = !demoMode && (profile.role === "admin" || profile.role === "staff");
   const canDeleteOwnOrders = !demoMode && profile.role === "client";
@@ -105,20 +104,6 @@ export function Workspace({ user, profile, onLogout, demoMode = false }: { user:
     setNotice(message);
     window.setTimeout(() => setNotice(""), 3500);
   };
-
-  async function handleStatusChange(id: string, status: Shipment["status"]) {
-    setBusyShipmentId(id);
-    setError("");
-    try {
-      await updateShipmentStatus(id, status);
-      await refresh(true);
-      showNotice("Shipment status updated.");
-    } catch (issue) {
-      setError(issue instanceof Error ? issue.message : "Status could not be updated.");
-    } finally {
-      setBusyShipmentId("");
-    }
-  }
 
   async function handleShare(record: ReturnRecord) {
     try {
@@ -193,10 +178,10 @@ export function Workspace({ user, profile, onLogout, demoMode = false }: { user:
       }
       const now = new Date();
       const amount = shipment.items.reduce((sum, item) => sum + Math.max(0, item.unitCost) * Math.max(0, item.quantity), 0);
-      const charge: LedgerEntry | null = amount > 0 ? { id: `DEMO-${crypto.randomUUID()}`, clientId: shipment.clientId, shipmentId: shipment.id, orderNumber: shipment.orderNumber, type: "shipment_charge", amount, direction: "in", payableDelta: 0, receivableDelta: amount, cashDelta: 0, description: "Product amount added from label", reference: shipment.awb, createdBy: profile.uid, createdAt: now } : null;
+      const charge: LedgerEntry | null = amount > 0 ? { id: `DEMO-${crypto.randomUUID()}`, clientId: shipment.clientId, shipmentId: shipment.id, orderNumber: shipment.orderNumber, type: "shipment_charge", amount, direction: "out", payableDelta: 0, receivableDelta: 0, cashDelta: 0, walletDelta: -amount, description: "Product amount deducted from wallet for label", reference: shipment.awb, createdBy: profile.uid, createdAt: now } : null;
       setData((current) => {
         const balance = current.balances.find((row) => row.clientId === shipment.clientId);
-        const nextBalance = { id: shipment.clientId, clientId: shipment.clientId, payable: balance?.payable ?? 0, receivable: (balance?.receivable ?? 0) + amount, cash: balance?.cash ?? 0, updatedAt: now };
+        const nextBalance = { id: shipment.clientId, clientId: shipment.clientId, payable: balance?.payable ?? 0, receivable: balance?.receivable ?? 0, cash: balance?.cash ?? 0, walletBalance: (balance?.walletBalance ?? 0) - amount, updatedAt: now };
         return { ...current, shipments: [{ ...shipment, clientAmountPosted: true }, ...current.shipments], balances: [nextBalance, ...current.balances.filter((row) => row.clientId !== shipment.clientId)], ledgerEntries: charge ? [charge, ...current.ledgerEntries] : current.ledgerEntries };
       });
       return;
@@ -232,6 +217,13 @@ export function Workspace({ user, profile, onLogout, demoMode = false }: { user:
     setLedgerOpen(true);
   }
 
+  function openWalletEntry(clientId: string, action: "wallet-credit" | "wallet-debit") {
+    setLedgerClientId(clientId);
+    setLedgerPresetAction(action);
+    setLedgerReceiptDue(0);
+    setLedgerOpen(true);
+  }
+
   function navigate(nextPage: PageId) {
     setPage(nextPage);
     setMobileNavOpen(false);
@@ -240,9 +232,9 @@ export function Workspace({ user, profile, onLogout, demoMode = false }: { user:
   function pageContent() {
     if (loading) return <div className="loading-panel"><span className="loader-mark" /><span>Loading your latest records…</span></div>;
     if (page === "dashboard") return <DashboardPage clients={data.clients} balances={data.balances} shipments={data.shipments} returns={data.returns} ledgerEntries={data.ledgerEntries} dailyActivity={demoMode ? undefined : dailyActivity} dailyLoading={dailyLoading} selectedDate={selectedDate} onDateChange={setSelectedDate} onGoOrders={() => navigate("orders")} profileRole={profile.role} />;
-    if (page === "orders") return <OrdersPage shipments={data.shipments} clients={data.clients} canManage={canManage} canUpload={canUpload} search={search} onSearch={setSearch} onUpload={() => setUploadOpen(true)} onStatusChange={(id, status) => void handleStatusChange(id, status)} onEdit={setEditingShipment} onDelete={canManage || canDeleteOwnOrders ? handleDeleteShipment : undefined} busyId={busyShipmentId} />;
+    if (page === "orders") return <OrdersPage shipments={data.shipments} clients={data.clients} canManage={canManage} canUpload={canUpload} search={search} onSearch={setSearch} onUpload={() => setUploadOpen(true)} onEdit={setEditingShipment} onDelete={canManage || canDeleteOwnOrders ? handleDeleteShipment : undefined} />;
     if (page === "returns") return <ReturnsPage returns={data.returns} clients={data.clients} canManage={canManage} profileRole={profile.role} onAdd={() => setReturnOpen(true)} onView={(record, fileIndex) => setSelectedEvidence({ returnId: record.id, file: record.evidence[fileIndex] })} onShare={(record) => void handleShare(record)} onClaimUpdate={(id, status) => void handleClaimUpdate(id, status)} />;
-    if (page === "clients") return <ClientsPage clients={data.clients} balances={data.balances} shipments={data.shipments} ledgerEntries={data.ledgerEntries} canAdd={canAdmin} canRecordPayment={canAdmin} onAdd={() => setClientOpen(true)} onRecordPayment={openClientPayment} onEditClient={setEditingClient} onManageLogin={setLoginClient} onDeleteClient={canAdmin ? handleDeleteClient : undefined} />;
+    if (page === "clients") return <ClientsPage clients={data.clients} balances={data.balances} shipments={data.shipments} ledgerEntries={data.ledgerEntries} canAdd={canAdmin} canRecordPayment={canAdmin} canManageWallet={canAdmin} onAdd={() => setClientOpen(true)} onRecordPayment={openClientPayment} onWalletEntry={openWalletEntry} onEditClient={setEditingClient} onManageLogin={setLoginClient} onDeleteClient={canAdmin ? handleDeleteClient : undefined} />;
     return <LedgerPage clients={data.clients} balances={data.balances} shipments={data.shipments} entries={data.ledgerEntries} dailyEntries={demoMode ? undefined : dailyActivity.ledgerEntries} dailyLoading={dailyLoading} selectedDate={selectedDate} onDateChange={setSelectedDate} canAdd={canManage} onAdd={openLedgerEntry} onDelete={canAdmin ? handleDeleteLedgerEntry : undefined} profileRole={profile.role} />;
   }
 

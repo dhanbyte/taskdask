@@ -32,6 +32,7 @@ export interface ClientBalance {
   payable: number;
   receivable: number;
   cash: number;
+  walletBalance?: number;
   updatedAt?: StoredDate;
 }
 
@@ -118,7 +119,7 @@ export interface ReturnRecord {
   createdAt?: StoredDate;
 }
 
-export type LedgerType = "settlement" | "product_cost" | "shipping" | "return_charge" | "claim_recovery" | "service_fee" | "client_payment" | "client_receipt" | "shipment_charge" | "adjustment";
+export type LedgerType = "settlement" | "product_cost" | "shipping" | "return_charge" | "claim_recovery" | "service_fee" | "client_payment" | "client_receipt" | "shipment_charge" | "wallet_credit" | "wallet_debit" | "adjustment";
 
 export interface LedgerEntry {
   id: string;
@@ -131,6 +132,7 @@ export interface LedgerEntry {
   payableDelta: number;
   receivableDelta: number;
   cashDelta: number;
+  walletDelta?: number;
   description: string;
   reference?: string;
   createdBy: string;

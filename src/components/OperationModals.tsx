@@ -344,7 +344,7 @@ export function EditShipmentModal({ shipment, onClose, onSaved }: { shipment: Sh
   </Modal>;
 }
 
-type LedgerAction = "settlement" | "claim" | "payout" | "deduction" | "receivable" | "client-receipt" | "expense" | "adjustment-up" | "adjustment-down";
+type LedgerAction = "settlement" | "claim" | "payout" | "deduction" | "receivable" | "client-receipt" | "expense" | "adjustment-up" | "adjustment-down" | "wallet-credit" | "wallet-debit";
 
 const actionLabels: Record<LedgerAction, string> = {
   settlement: "Add money · Meesho settlement received",
@@ -356,13 +356,16 @@ const actionLabels: Record<LedgerAction, string> = {
   expense: "Business expense (not charged to client)",
   "adjustment-up": "Add money · Increase client payable",
   "adjustment-down": "Cut money · Decrease client payable",
+  "wallet-credit": "Credit client prepaid wallet",
+  "wallet-debit": "Debit client prepaid wallet",
 };
 
-export function LedgerModal({ clients, profile, onClose, onSaved, initialClientId = "", presetAction, dueFromClient = 0 }: { clients: Client[]; profile: UserProfile; onClose: () => void; onSaved: () => Promise<void>; initialClientId?: string; presetAction?: "client-receipt" | "receivable"; dueFromClient?: number }) {
+export function LedgerModal({ clients, profile, onClose, onSaved, initialClientId = "", presetAction, dueFromClient = 0 }: { clients: Client[]; profile: UserProfile; onClose: () => void; onSaved: () => Promise<void>; initialClientId?: string; presetAction?: "client-receipt" | "receivable" | "wallet-credit" | "wallet-debit"; dueFromClient?: number }) {
   const [clientId, setClientId] = useState(initialClientId || (profile.role === "client" ? profile.clientId ?? "" : ""));
   const [action, setAction] = useState<LedgerAction>(presetAction ?? "settlement");
   const [amount, setAmount] = useState("");
-  const [description, setDescription] = useState(presetAction === "client-receipt" ? "Payment received from client" : presetAction === "receivable" ? "Amount due from client" : "");
+  const [description, setDescription] = useState(presetAction === "client-receipt" ? "Payment received from client" : presetAction === "receivable" ? "Amount due from client" : presetAction === "wallet-credit" ? "Client wallet credit" : presetAction === "wallet-debit" ? "Client wallet debit correction" : "");
+  const [walletCashReceived, setWalletCashReceived] = useState(true);
   const [reference, setReference] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -375,18 +378,21 @@ export function LedgerModal({ clients, profile, onClose, onSaved, initialClientI
     if (!clientId) return setError("Choose a client.");
     if (!Number.isFinite(value) || value <= 0) return setError("Enter an amount greater than zero.");
     if (!description.trim()) return setError("Add a short description for the ledger.");
-    const actionData: Record<LedgerAction, { type: LedgerType; direction: "in" | "out"; payableDelta: number; receivableDelta: number; cashDelta: number }> = {
-      settlement: { type: "settlement", direction: "in", payableDelta: value, receivableDelta: 0, cashDelta: value },
-      claim: { type: "claim_recovery", direction: "in", payableDelta: value, receivableDelta: 0, cashDelta: value },
-      payout: { type: "client_payment", direction: "out", payableDelta: -value, receivableDelta: 0, cashDelta: -value },
-      deduction: { type: "adjustment", direction: "out", payableDelta: -value, receivableDelta: 0, cashDelta: 0 },
-      receivable: { type: "adjustment", direction: "out", payableDelta: 0, receivableDelta: value, cashDelta: 0 },
-      "client-receipt": { type: "client_receipt", direction: "in", payableDelta: 0, receivableDelta: -value, cashDelta: value },
-      expense: { type: "product_cost", direction: "out", payableDelta: 0, receivableDelta: 0, cashDelta: -value },
-      "adjustment-up": { type: "adjustment", direction: "in", payableDelta: value, receivableDelta: 0, cashDelta: 0 },
-      "adjustment-down": { type: "adjustment", direction: "out", payableDelta: -value, receivableDelta: 0, cashDelta: 0 },
+    if ((action === "wallet-credit" || action === "wallet-debit") && profile.role !== "admin") return setError("Only an administrator can change a client wallet.");
+    const actionData: Record<LedgerAction, { type: LedgerType; direction: "in" | "out"; payableDelta: number; receivableDelta: number; cashDelta: number; walletDelta: number }> = {
+      settlement: { type: "settlement", direction: "in", payableDelta: value, receivableDelta: 0, cashDelta: value, walletDelta: 0 },
+      claim: { type: "claim_recovery", direction: "in", payableDelta: value, receivableDelta: 0, cashDelta: value, walletDelta: 0 },
+      payout: { type: "client_payment", direction: "out", payableDelta: -value, receivableDelta: 0, cashDelta: -value, walletDelta: 0 },
+      deduction: { type: "adjustment", direction: "out", payableDelta: -value, receivableDelta: 0, cashDelta: 0, walletDelta: 0 },
+      receivable: { type: "adjustment", direction: "out", payableDelta: 0, receivableDelta: value, cashDelta: 0, walletDelta: 0 },
+      "client-receipt": { type: "client_receipt", direction: "in", payableDelta: 0, receivableDelta: -value, cashDelta: value, walletDelta: 0 },
+      expense: { type: "product_cost", direction: "out", payableDelta: 0, receivableDelta: 0, cashDelta: -value, walletDelta: 0 },
+      "adjustment-up": { type: "adjustment", direction: "in", payableDelta: value, receivableDelta: 0, cashDelta: 0, walletDelta: 0 },
+      "adjustment-down": { type: "adjustment", direction: "out", payableDelta: -value, receivableDelta: 0, cashDelta: 0, walletDelta: 0 },
+      "wallet-credit": { type: "wallet_credit", direction: "in", payableDelta: 0, receivableDelta: 0, cashDelta: walletCashReceived ? value : 0, walletDelta: value },
+      "wallet-debit": { type: "wallet_debit", direction: "out", payableDelta: 0, receivableDelta: 0, cashDelta: 0, walletDelta: -value },
     };
-    const fingerprint = JSON.stringify([clientId, action, value, description.trim(), reference.trim()]);
+    const fingerprint = JSON.stringify([clientId, action, value, description.trim(), reference.trim(), walletCashReceived]);
     if (requestKey.current.fingerprint !== fingerprint) requestKey.current = { fingerprint, id: crypto.randomUUID() };
     setBusy(true);
     try {
@@ -400,11 +406,14 @@ export function LedgerModal({ clients, profile, onClose, onSaved, initialClientI
     }
   }
 
-  return <Modal title={presetAction === "client-receipt" ? "Record client payment" : presetAction === "receivable" ? "Add amount due" : "Add a money entry"} description="This entry updates the client balance and keeps an audit record." onClose={onClose}>
+  const title = presetAction === "client-receipt" ? "Record client payment" : presetAction === "receivable" ? "Add amount due" : presetAction === "wallet-credit" ? "Credit client wallet" : presetAction === "wallet-debit" ? "Debit client wallet" : "Add a money entry";
+  const descriptionText = presetAction === "wallet-credit" || presetAction === "wallet-debit" ? "Wallet changes are recorded separately from client dues and can go below zero." : "This entry updates the client balance and keeps an audit record.";
+  return <Modal title={title} description={descriptionText} onClose={onClose}>
     <form className="modal-form" onSubmit={submit}>
       <label className="form-field"><span className="field-label">Client / panel</span><select className="input" value={clientId} onChange={(event) => setClientId(event.target.value)} required disabled={Boolean(presetAction)}><option value="">Choose client</option>{clients.map((client) => <option key={client.id} value={client.id}>{client.name} · {client.panelName}</option>)}</select></label>
-      {presetAction ? <div className="hint-box"><Check size={16} /><span>{presetAction === "client-receipt" ? `Payment received · pending balance ${formatRupees(dueFromClient)}. The amount adds to cash and reduces the pending balance; any extra remains as client credit.` : "Adding this amount increases the total pending from this client."}</span></div> : <label className="form-field"><span className="field-label">Entry type</span><select className="input" value={action} onChange={(event) => setAction(event.target.value as LedgerAction)}>{Object.entries(actionLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
+      {presetAction ? <div className="hint-box"><Check size={16} /><span>{presetAction === "client-receipt" ? `Payment received · pending balance ${formatRupees(dueFromClient)}. The amount adds to cash and reduces the pending balance; any extra remains as client credit.` : presetAction === "receivable" ? "Adding this amount increases the total pending from this client." : presetAction === "wallet-credit" ? "Credit increases the prepaid wallet. Turn off cash received if this is only correcting a previous wallet entry." : "Debit reduces the prepaid wallet without changing cash or the client's pending balance."}</span></div> : <label className="form-field"><span className="field-label">Entry type</span><select className="input" value={action} onChange={(event) => { const next = event.target.value as LedgerAction; setAction(next); if (next === "wallet-credit") setWalletCashReceived(true); }}><option value="settlement">{actionLabels.settlement}</option><option value="claim">{actionLabels.claim}</option><option value="payout">{actionLabels.payout}</option><option value="deduction">{actionLabels.deduction}</option><option value="receivable">{actionLabels.receivable}</option><option value="client-receipt">{actionLabels["client-receipt"]}</option><option value="expense">{actionLabels.expense}</option><option value="adjustment-up">{actionLabels["adjustment-up"]}</option><option value="adjustment-down">{actionLabels["adjustment-down"]}</option>{profile.role === "admin" ? <><option value="wallet-credit">{actionLabels["wallet-credit"]}</option><option value="wallet-debit">{actionLabels["wallet-debit"]}</option></> : null}</select></label>}
       <Field label="Amount ₹" value={amount} onChange={setAmount} type="number" min="0.01" step="0.01" required />
+      {action === "wallet-credit" ? <label className="wallet-cash-toggle"><input type="checkbox" checked={walletCashReceived} onChange={(event) => setWalletCashReceived(event.target.checked)} /><span>Cash received now · include in cash totals</span></label> : null}
       <Field label="Description" value={description} onChange={setDescription} required placeholder="e.g. Settlement for orders delivered today" />
       <Field label="Order / payment reference" value={reference} onChange={setReference} />
       <div className="hint-box"><Check size={16} /><span>Ledger entries are append-only. Correct a mistake with an adjustment entry so the history stays clear.</span></div>
