@@ -21,6 +21,15 @@ function profileFor(user: { id: string; email?: string | null }, profile: { role
   };
 }
 
+function authUser(user: { id: string; email?: string | null; user_metadata?: Record<string, unknown> }) {
+  return {
+    uid: user.id,
+    email: user.email,
+    displayName: String(user.user_metadata?.name || user.email || ""),
+    emailVerified: true,
+  };
+}
+
 async function resolveProfile(user: { id: string; email?: string | null; user_metadata?: Record<string, unknown> }) {
   if (!supabase) return null;
   const { data, error } = await supabase.from("profiles").select("role, active, name, client_id").eq("id", user.id).maybeSingle();
@@ -79,13 +88,19 @@ export function useAuth() {
       if (!active) return;
       if (data.session?.user) {
         const user = data.session.user;
+        const signedInUser = authUser(user);
+        setState({ user: signedInUser, profile: null, loading: true, error: "" });
         const profile = await resolveProfile(user);
         if (!profile) {
-          await client.auth.signOut();
-          setState({ user: null, profile: null, loading: false, error: "" });
+          setState({
+            user: signedInUser,
+            profile: null,
+            loading: false,
+            error: "This account has no active Parcel Desk access profile. Ask an administrator to configure its access.",
+          });
           return;
         }
-        setState({ user: { uid: user.id, email: user.email, displayName: String(user.user_metadata?.name || user.email || ""), emailVerified: true }, profile, loading: false, error: "" });
+        setState({ user: signedInUser, profile, loading: false, error: "" });
       } else {
         setState({ user: null, profile: null, loading: false, error: "" });
       }
@@ -99,15 +114,21 @@ export function useAuth() {
         return;
       }
       const user = session.user;
+      const signedInUser = authUser(user);
+      setState({ user: signedInUser, profile: null, loading: true, error: "" });
       void resolveProfile(user).then((profile) => {
         if (!profile) {
-          void client.auth.signOut();
-          setState({ user: null, profile: null, loading: false, error: "" });
+          setState({
+            user: signedInUser,
+            profile: null,
+            loading: false,
+            error: "This account has no active Parcel Desk access profile. Ask an administrator to configure its access.",
+          });
           return;
         }
-        setState({ user: { uid: user.id, email: user.email, displayName: String(user.user_metadata?.name || user.email || ""), emailVerified: true }, profile, loading: false, error: "" });
+        setState({ user: signedInUser, profile, loading: false, error: "" });
       }).catch((error) => {
-        setState({ user: null, profile: null, loading: false, error: getReadableError(error) });
+        setState({ user: signedInUser, profile: null, loading: false, error: getReadableError(error) });
       });
     });
     return () => { active = false; listener.subscription.unsubscribe(); };
@@ -124,6 +145,7 @@ export function useAuth() {
       setState({ user: localDemoUser(), profile: LOCAL_ADMIN_PROFILE, loading: false, error: "" });
       return;
     }
+    setState((current) => ({ ...current, loading: true, error: "" }));
     try {
       if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedIdentifier)) {
         const { data, error } = await supabase.auth.signInWithPassword({ email: normalizedEmail, password });
@@ -152,6 +174,7 @@ export function useAuth() {
       });
       if (sessionError) throw sessionError;
     } catch (error) {
+      setState((current) => ({ ...current, loading: false }));
       throw new Error(getReadableError(error));
     }
   }
