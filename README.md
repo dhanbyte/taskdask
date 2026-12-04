@@ -73,6 +73,14 @@ This is a clean Supabase start; old Firebase records are not imported. Keep an e
 
 Client login creation and password resets use the `supabase/functions/admin-client-login` Edge Function. Deploy it with `supabase functions deploy admin-client-login`; its service-role key must remain a server-side secret. The function confirms managed client accounts automatically, so clients can sign in without waiting for an email confirmation. Client deletion is a soft delete (`active=false`) so its orders and ledger history remain available.
 
+To allow clients to sign in with their client record ID and password, deploy the public `client-id-login` Edge Function as well:
+
+```sh
+npx supabase functions deploy client-id-login --no-verify-jwt
+```
+
+Client sign-in accepts either the login email or the client record ID shown in the client profile. The ID sign-in function checks the linked active client profile and password, and returns a session without disclosing the account email.
+
 ## Build verification
 
 The project was verified with a production build:

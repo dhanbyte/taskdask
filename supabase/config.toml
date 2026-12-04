@@ -5,3 +5,6 @@ verify_jwt = true
 
 [functions.admin-delete-ledger-entry]
 verify_jwt = true
+
+[functions.client-id-login]
+verify_jwt = false

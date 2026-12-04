@@ -113,8 +113,9 @@ export function useAuth() {
     return () => { active = false; listener.subscription.unsubscribe(); };
   }, []);
 
-  async function login(email: string, password: string) {
-    const normalizedEmail = email.trim().toLowerCase();
+  async function login(identifier: string, password: string) {
+    const trimmedIdentifier = identifier.trim();
+    const normalizedEmail = trimmedIdentifier.toLowerCase();
     if (!supabase) {
       if (normalizedEmail !== LOCAL_ADMIN_EMAIL || password !== LOCAL_ADMIN_PASSWORD) {
         throw new Error("Email or password does not match the local demo admin account.");
@@ -124,9 +125,32 @@ export function useAuth() {
       return;
     }
     try {
-      const { data, error } = await supabase.auth.signInWithPassword({ email: normalizedEmail, password });
-      if (error) throw error;
-      if (!data.user) throw new Error("No active account was returned.");
+      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedIdentifier)) {
+        const { data, error } = await supabase.auth.signInWithPassword({ email: normalizedEmail, password });
+        if (error) throw error;
+        if (!data.user) throw new Error("No active account was returned.");
+        return;
+      }
+
+      const { data, error } = await supabase.functions.invoke("client-id-login", {
+        body: { clientId: trimmedIdentifier, password },
+      });
+      if (error) {
+        let message = error.message || "Client ID or password does not match an active account.";
+        if (error.context instanceof Response) {
+          const body = await error.context.clone().json().catch(() => null) as { error?: string } | null;
+          if (body?.error) message = body.error;
+        }
+        throw new Error(message);
+      }
+      if (typeof data?.access_token !== "string" || typeof data?.refresh_token !== "string") {
+        throw new Error("Client ID or password does not match an active account.");
+      }
+      const { error: sessionError } = await supabase.auth.setSession({
+        access_token: data.access_token,
+        refresh_token: data.refresh_token,
+      });
+      if (sessionError) throw sessionError;
     } catch (error) {
       throw new Error(getReadableError(error));
     }
