@@ -116,11 +116,12 @@ export function DashboardPage({ clients, balances, shipments, returns, ledgerEnt
   </div>;
 }
 
-export function OrdersPage({ shipments, clients, canManage, canUpload = canManage, search, onSearch, onUpload, onEdit, onDelete }: {
+export function OrdersPage({ shipments, clients, canManage, canUpload = canManage, profileRole = "admin", search, onSearch, onUpload, onEdit, onDelete }: {
   shipments: Shipment[];
   clients: Client[];
   canManage: boolean;
   canUpload?: boolean;
+  profileRole?: string;
   search: string;
   onSearch: (value: string) => void;
   onUpload: () => void;
@@ -139,15 +140,16 @@ export function OrdersPage({ shipments, clients, canManage, canUpload = canManag
   return <div className="page-stack">
     <div className="page-toolbar"><div className="search-box"><Search size={17} /><input aria-label="Search orders" placeholder="Search order, AWB, SKU or customer" value={search} onChange={(event) => onSearch(event.target.value)} /></div>{canUpload ? <button className="button button-primary" type="button" onClick={onUpload}><Plus size={17} />Upload label</button> : null}</div>
     <section className="panel-card table-panel"><div className="panel-heading"><div><h3>Shipment ledger</h3><p>{filtered.length} shipment{filtered.length === 1 ? "" : "s"} · order details and tracking IDs</p></div><span className="date-range-chip">Latest activity</span></div>
-      <div className="table-wrap"><table className="data-table"><thead><tr><th>Order / customer</th><th>Product</th><th>Client / panel</th><th>AWB</th><th>Invoice (ref)</th><th>Added</th><th>Action</th></tr></thead><tbody>
+      <div className="table-wrap"><table className="data-table"><thead><tr><th>Order / customer</th><th>Product</th><th>Client / panel</th><th>AWB</th><th>{profileRole === "client" ? "Product amount" : "Invoice (ref)"}</th><th>Added</th><th>Action</th></tr></thead><tbody>
         {filtered.map((shipment) => {
           const client = clients.find((row) => row.id === shipment.clientId);
+          const productAmount = (shipment.items ?? []).reduce((sum, item) => sum + Math.max(0, Number(item.unitCost) || 0) * Math.max(0, Number(item.quantity) || 0), 0);
           return <tr key={shipment.id}>
             <td><div className="table-primary">{shipment.customerName || "Customer not captured"}</div><div className="table-secondary">{shipment.orderNumber}{shipment.subOrderNumber ? ` · ${shipment.subOrderNumber}` : ""}</div><div className="table-tertiary record-id-text" title={shipment.id}>Order record ID · {shipment.id}</div><div className="table-tertiary truncate-address">{shipment.customerAddress}</div></td>
             <td><div className="table-primary">{shipment.items[0]?.productName ?? "—"}</div><div className="table-secondary">{shipment.items[0]?.sku || "No SKU"}{shipment.items.length > 1 ? ` · +${shipment.items.length - 1} more` : ""} · Qty {shipment.items.reduce((sum, item) => sum + item.quantity, 0)}</div></td>
             <td><div className="table-primary">{client?.name ?? shipment.clientName ?? "Unknown client"}</div><div className="table-secondary">{client?.panelName ?? ""}</div></td>
             <td><span className="mono-chip">{shipment.awb}</span>{shipment.courier ? <div className="table-secondary">{shipment.courier}</div> : null}</td>
-            <td>{formatMoney(shipment.invoiceTotal)}</td>
+            <td>{formatMoney(profileRole === "client" ? productAmount : shipment.invoiceTotal)}</td>
             <td>{formatDate(shipment.createdAt)}</td>
             <td>{canManage ? <div className="table-actions-stack"><button className="button button-secondary button-small" type="button" onClick={() => onEdit(shipment)}><Pencil size={13} />Edit</button>{onDelete ? <button className="button button-secondary button-small danger-button" type="button" onClick={() => onDelete(shipment)}><X size={13} />Delete</button> : null}</div> : "—"}</td>
           </tr>;
