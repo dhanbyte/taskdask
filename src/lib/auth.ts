@@ -185,6 +185,34 @@ export function useAuth() {
     if (error) throw new Error(getReadableError(error));
   }
 
+  async function retryProfile() {
+    if (!supabase) return;
+    setState((current) => ({ ...current, loading: true, error: "" }));
+    try {
+      const { data, error } = await supabase.auth.getUser();
+      if (error) throw error;
+      if (!data.user) {
+        setState({ user: null, profile: null, loading: false, error: "" });
+        return;
+      }
+
+      const user = authUser(data.user);
+      const profile = await resolveProfile(data.user);
+      if (!profile) {
+        setState({
+          user,
+          profile: null,
+          loading: false,
+          error: "This account has no active Parcel Desk access profile. Ask an administrator to configure its access.",
+        });
+        return;
+      }
+      setState({ user, profile, loading: false, error: "" });
+    } catch (error) {
+      setState((current) => ({ ...current, loading: false, error: getReadableError(error) }));
+    }
+  }
+
   async function logout() {
     try { window.localStorage.removeItem(LOCAL_SESSION_KEY); } catch { /* Ignore unavailable local storage. */ }
     if (supabase) {
@@ -194,5 +222,5 @@ export function useAuth() {
     setState({ user: null, profile: null, loading: false, error: "" });
   }
 
-  return { ...state, login, logout, resendConfirmation };
+  return { ...state, login, logout, resendConfirmation, retryProfile };
 }
