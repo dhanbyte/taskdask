@@ -54,11 +54,59 @@ Deno.serve(async (request) => {
   if (!client) return response({ error: "This client record does not exist." }, 404);
 
   let uid = typeof client.auth_uid === "string" ? client.auth_uid : "";
+  if (uid) {
+    const { data: linkedClient, error: linkedClientError } = await adminClient
+      .from("clients")
+      .select("id")
+      .eq("auth_uid", uid)
+      .neq("id", clientId)
+      .limit(1)
+      .maybeSingle();
+    if (linkedClientError) return response({ error: linkedClientError.message }, 500);
+    if (linkedClient) uid = "";
+  }
   if (!uid) {
     const { data: users, error: usersError } = await adminClient.auth.admin.listUsers({ page: 1, perPage: 1000 });
     if (usersError) return response({ error: usersError.message }, 500);
     const existingUser = users.users.find((user) => user.email?.toLowerCase() === email);
-    uid = existingUser?.id || "";
+    if (existingUser) {
+      const { data: linkedClient, error: linkedClientError } = await adminClient
+        .from("clients")
+        .select("id")
+        .eq("auth_uid", existingUser.id)
+        .neq("id", clientId)
+        .limit(1)
+        .maybeSingle();
+      if (linkedClientError) return response({ error: linkedClientError.message }, 500);
+      if (linkedClient) {
+        return response({ error: "This login ID is already assigned to another client. Use a unique email address for each client." }, 409);
+      }
+
+      const { data: existingProfile, error: existingProfileError } = await adminClient
+        .from("profiles")
+        .select("role, client_id")
+        .eq("id", existingUser.id)
+        .maybeSingle();
+      if (existingProfileError) return response({ error: existingProfileError.message }, 500);
+      if (existingProfile && (existingProfile.role !== "client" || existingProfile.client_id !== clientId)) {
+        return response({ error: "This email is already used by another account. Use a unique email address for this client." }, 409);
+      }
+      if (!existingProfile) {
+        return response({ error: "This email is already used by another account. Use a unique email address for this client." }, 409);
+      }
+      uid = existingUser.id;
+    }
+  }
+  if (uid) {
+    const { data: existingProfile, error: existingProfileError } = await adminClient
+      .from("profiles")
+      .select("role, client_id")
+      .eq("id", uid)
+      .maybeSingle();
+    if (existingProfileError) return response({ error: existingProfileError.message }, 500);
+    if (existingProfile && (existingProfile.role !== "client" || existingProfile.client_id !== clientId)) {
+      return response({ error: "This login is linked to a different account. Contact an administrator before changing it." }, 409);
+    }
   }
   if (uid) {
     if (password && password.length < 6) return response({ error: "Password must contain at least 6 characters." }, 400);
