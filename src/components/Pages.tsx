@@ -321,6 +321,28 @@ export function DashboardPage({ clients, balances, shipments, returns, ledgerEnt
   const waitingInspection = returns.filter((record) => record.condition === "quarantine").length;
   const ownBalance = balances[0] ?? { payable: 0, receivable: 0 };
   const recentEntries = [...ledgerEntries].sort((left, right) => (timestampDate(right.createdAt)?.getTime() ?? 0) - (timestampDate(left.createdAt)?.getTime() ?? 0)).slice(0, 5);
+  const dailyProducts = new Map<string, { name: string; sku: string; quantity: number; labels: number }>();
+  for (const shipment of dailyShipments) {
+    const items = shipment.items ?? [];
+    const countedItems = new Set<string>();
+    for (const item of items) {
+      const name = item.productName?.trim() || "Product name unavailable";
+      const sku = item.sku?.trim() || "";
+      const key = `${name}\u0000${sku}`;
+      const product = dailyProducts.get(key) ?? { name, sku, quantity: 0, labels: 0 };
+      product.quantity += Math.max(0, Number(item.quantity) || 0);
+      countedItems.add(key);
+      dailyProducts.set(key, product);
+    }
+    for (const key of countedItems) {
+      const product = dailyProducts.get(key);
+      if (product) product.labels += 1;
+    }
+  }
+  const dailyProductRows = Array.from(dailyProducts.values()).sort((left, right) =>
+    left.name.localeCompare(right.name) || left.sku.localeCompare(right.sku)
+  );
+  const totalDailyQuantity = dailyProductRows.reduce((sum, product) => sum + product.quantity, 0);
 
   return <div className="page-stack">
     {profileRole === "client" ? (
@@ -364,6 +386,28 @@ export function DashboardPage({ clients, balances, shipments, returns, ledgerEnt
       <StatCard label="Money received" value={formatMoney(cashIn)} detail="Ledger entries for selected date" icon={<ArrowDownLeft size={19} />} tone="green" />
       <StatCard label="Money paid out" value={formatMoney(cashOut)} detail="Ledger entries for selected date" icon={<ArrowUpRight size={19} />} tone="rose" />
     </div>
+    <section className="panel-card">
+      <div className="panel-heading">
+        <div><h3>Products / quantities added</h3><p>Combined quantity for all labels uploaded on {formatInputDate(selectedDate)}.</p></div>
+        <span className="date-range-chip">{totalDailyQuantity} total quantity</span>
+      </div>
+      <div className="table-wrap">
+        <table className="data-table">
+          <thead><tr><th>Product</th><th>SKU</th><th>Labels</th><th>Quantity</th></tr></thead>
+          <tbody>
+            {dailyProductRows.map((product) => (
+              <tr key={`${product.name}\u0000${product.sku}`}>
+                <td><div className="table-primary">{product.name}</div></td>
+                <td>{product.sku || "No SKU"}</td>
+                <td>{product.labels}</td>
+                <td><strong>{product.quantity}</strong></td>
+              </tr>
+            ))}
+            {dailyProductRows.length === 0 ? <tr><td colSpan={4}>No products were uploaded on this date.</td></tr> : null}
+          </tbody>
+        </table>
+      </div>
+    </section>
     <div className="stat-grid stat-grid-secondary">
       <StatCard label="Due to clients" value={formatMoney(payable)} detail="Current payable balance" icon={<WalletCards size={18} />} tone="green" />
       <StatCard label="Due from clients" value={formatMoney(receivable)} detail="Current receivable balance" icon={<ArrowUpRightFromSquare size={18} />} tone="blue" />
