@@ -1,7 +1,7 @@
-import { ArrowDownLeft, ArrowUpRight, ArrowUpRightFromSquare, ChevronDown, ChevronRight, ClipboardList, Download, Eye, KeyRound, PackageCheck, PackageOpen, Pencil, Plus, Printer, ScanSearch, Search, ShieldAlert, Trash2, WalletCards, X } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, ArrowUpRightFromSquare, ChevronDown, ChevronRight, ClipboardList, Download, Eye, KeyRound, PackageCheck, PackageOpen, Pencil, Plus, Printer, RotateCcw, ScanSearch, Search, ShieldAlert, Trash2, WalletCards, X } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { clientPendingAmount, loadClientHistory } from "../lib/data";
+import { clientPendingAmount, loadClientHistory, normalizeAwb } from "../lib/data";
 import { isDisplayableCustomerName, isDisplayableProductName } from "../lib/labelParser";
 import type { Client, ClientBalance, LedgerEntry, ReturnRecord, Shipment, StockMovement, StockProduct, WorkspaceData } from "../lib/types";
 
@@ -389,12 +389,14 @@ export function DashboardPage({ clients, balances, shipments, returns, ledgerEnt
   </div>;
 }
 
-export function OrdersPage({ shipments, clients, canManage, canUpload = canManage, search, onSearch, onUpload, onRecoverNames, onBulkLabelPdf, onBulkDelete, onEdit, onDelete, onDownloadLabel }: {
+export function OrdersPage({ shipments, clients, canManage, canUpload = canManage, search, trackingLookupStatus = "idle", trackingLookupMessage = "", onSearch, onUpload, onRecoverNames, onBulkLabelPdf, onBulkDelete, onEdit, onDelete, onReturn, hasReturn, onDownloadLabel }: {
   shipments: Shipment[];
   clients: Client[];
   canManage: boolean;
   canUpload?: boolean;
   search: string;
+  trackingLookupStatus?: "idle" | "searching" | "not-found" | "error";
+  trackingLookupMessage?: string;
   onSearch: (value: string) => void;
   onUpload: () => void;
   onRecoverNames?: () => void;
@@ -402,6 +404,8 @@ export function OrdersPage({ shipments, clients, canManage, canUpload = canManag
   onBulkDelete?: () => void;
   onEdit: (shipment: Shipment) => void;
   onDelete?: (shipment: Shipment) => void;
+  onReturn?: (shipment: Shipment) => void;
+  hasReturn?: (shipment: Shipment) => boolean;
   onDownloadLabel: (shipment: Shipment) => void;
 }) {
   const [currentPage, setCurrentPage] = useState(1);
@@ -412,7 +416,10 @@ export function OrdersPage({ shipments, clients, canManage, canUpload = canManag
     return shipments.filter((shipment) => {
       if (!needle) return true;
       const client = clientsById.get(shipment.clientId);
-      return [shipment.orderNumber, shipment.subOrderNumber, shipment.awb, shipment.customerName, shipment.customerAddress, client?.name, ...shipment.items.flatMap((item) => [item.productName, item.sku])].some((value) => value?.toLowerCase().includes(needle));
+      const trackingNeedle = normalizeAwb(needle);
+      const trackingMatch = Boolean(trackingNeedle) && [shipment.awb, shipment.orderNumber, shipment.subOrderNumber ?? ""]
+        .some((value) => normalizeAwb(value).includes(trackingNeedle));
+      return trackingMatch || [shipment.orderNumber, shipment.subOrderNumber, shipment.awb, shipment.customerName, shipment.customerAddress, client?.name, ...shipment.items.flatMap((item) => [item.productName, item.sku])].some((value) => value?.toLowerCase().includes(needle));
     });
   }, [shipments, clientsById, search]);
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
@@ -429,6 +436,9 @@ export function OrdersPage({ shipments, clients, canManage, canUpload = canManag
 
   return <div className="page-stack">
     <div className="page-toolbar"><div className="search-box"><Search size={17} /><input aria-label="Search orders" placeholder="Search order, AWB, SKU or customer" value={search} onChange={(event) => onSearch(event.target.value)} /></div>{canUpload || onRecoverNames || onBulkLabelPdf || onBulkDelete ? <div className="page-toolbar-actions">{onBulkLabelPdf ? <button className="button button-secondary" type="button" onClick={onBulkLabelPdf}><Download size={15} />Bulk label PDF</button> : null}{onBulkDelete ? <button className="button button-secondary danger-button" type="button" onClick={onBulkDelete}><Trash2 size={15} />Bulk delete by AWB</button> : null}{onRecoverNames ? <button className="button button-secondary" type="button" onClick={onRecoverNames}><ScanSearch size={15} />Recover names from labels</button> : null}{canUpload ? <button className="button button-primary" type="button" onClick={onUpload}><Plus size={17} />Upload label</button> : null}</div> : null}</div>
+    {trackingLookupStatus === "searching" ? <p className="client-history-status" role="status">Searching all saved orders for this tracking ID…</p> : null}
+    {trackingLookupStatus === "not-found" ? <p className="data-note" role="status">{trackingLookupMessage}</p> : null}
+    {trackingLookupStatus === "error" ? <p className="client-history-error" role="alert">{trackingLookupMessage}</p> : null}
     <section className="panel-card table-panel"><div className="panel-heading"><div><h3>Shipment ledger</h3><p>{filtered.length} shipment{filtered.length === 1 ? "" : "s"} · order details and tracking IDs</p></div><span className="date-range-chip">Latest activity</span></div>
       <div className="table-wrap"><table className="data-table"><thead><tr><th>Order / customer</th><th>Product</th><th>Client / panel</th><th>AWB</th><th>Product amount</th><th>Action</th></tr></thead><tbody>
         {pageShipments.map((shipment) => {
@@ -443,13 +453,14 @@ export function OrdersPage({ shipments, clients, canManage, canUpload = canManag
           const clientName = client?.businessName?.trim() || client?.name?.trim() || shipment.clientName?.trim() || "Client name missing";
           const panelName = client?.panelName?.trim() || client?.name?.trim() || "";
           const hasLabel = Boolean(shipment.labelPath || shipment.labelUrl);
+          const returnExists = hasReturn?.(shipment) ?? false;
           return <tr key={shipment.id}>
             <td><div className="table-primary">{customerName}</div><div className="table-secondary">{shipment.orderNumber}{shipment.subOrderNumber ? ` · ${shipment.subOrderNumber}` : ""}</div><div className="table-tertiary">{formatDateTime(shipment.createdAt)}</div><div className="table-tertiary truncate-address">{shipment.customerAddress}</div></td>
             <td><div className="table-primary">{productName}</div><div className="table-secondary">{shipment.items[0]?.sku?.trim() || "No SKU"}{shipment.items.length > 1 ? ` · +${shipment.items.length - 1} more` : ""} · Qty {shipment.items.reduce((sum, item) => sum + item.quantity, 0)}</div></td>
             <td><div className="table-primary">{clientName}</div><div className="table-secondary">{panelName}</div></td>
             <td><span className="mono-chip">{shipment.awb}</span>{shipment.courier ? <div className="table-secondary">{shipment.courier}</div> : null}</td>
             <td>{formatMoney(amountToShow)}</td>
-            <td><div className="table-actions-stack"><button className="button button-secondary button-small" type="button" onClick={() => onDownloadLabel(shipment)} disabled={!hasLabel} title={hasLabel ? "Download this shipment label" : "No label file is saved for this shipment"}><Download size={13} />{hasLabel ? "Download label" : "Label unavailable"}</button>{canManage ? <button className="button button-secondary button-small" type="button" onClick={() => onEdit(shipment)}><Pencil size={13} />Edit</button> : null}{onDelete ? <button className="button button-secondary button-small danger-button" type="button" onClick={() => onDelete(shipment)} title={`Delete order ${shipment.orderNumber}; its linked wallet charge will be reversed`} aria-label={`Delete order ${shipment.orderNumber}`}><Trash2 size={14} />Delete</button> : null}</div></td>
+            <td><div className="table-actions-stack"><button className="button button-secondary button-small" type="button" onClick={() => onDownloadLabel(shipment)} disabled={!hasLabel} title={hasLabel ? "Download this shipment label" : "No label file is saved for this shipment"}><Download size={13} />{hasLabel ? "Download label" : "Label unavailable"}</button>{canManage ? <button className="button button-secondary button-small" type="button" onClick={() => onEdit(shipment)}><Pencil size={13} />Edit</button> : null}{onDelete ? <button className="button button-secondary button-small danger-button" type="button" onClick={() => onDelete(shipment)} title={`Delete order ${shipment.orderNumber}; its linked wallet charge will be reversed`} aria-label={`Delete order ${shipment.orderNumber}`}><Trash2 size={14} />Delete</button> : null}{onReturn ? <button className="button button-secondary button-small" type="button" onClick={() => onReturn(shipment)} disabled={returnExists} title={returnExists ? "A return is already recorded for this order" : "Record a return for this order"}><RotateCcw size={13} />{returnExists ? "Returned" : "Return"}</button> : null}</div></td>
           </tr>;
         })}
         {filtered.length === 0 ? <tr><td colSpan={6}><EmptyState title="No shipments match" text={shipments.length ? "Try another search." : "Upload a label to create the first shipment."} action={canUpload && shipments.length === 0 ? onUpload : undefined} /></td></tr> : null}
@@ -537,9 +548,10 @@ function returnIdentity(record: ReturnRecord) {
   return `${record.clientId}:${shipmentKey}:${trackingKey}`;
 }
 
-export function ReturnsPage({ returns, clients, canManage, profileRole, onAdd, onView, onShare, onClaimUpdate, onDelete }: {
+export function ReturnsPage({ returns, clients, ledgerEntries, canManage, profileRole, onAdd, onView, onShare, onClaimUpdate, onDelete }: {
   returns: ReturnRecord[];
   clients: Client[];
+  ledgerEntries: LedgerEntry[];
   canManage: boolean;
   profileRole: string;
   onAdd: () => void;
@@ -573,6 +585,14 @@ export function ReturnsPage({ returns, clients, canManage, profileRole, onAdd, o
     }
     return counts;
   }, [returns]);
+  const returnFees = useMemo(() => {
+    const fees = new Map<string, number>();
+    for (const entry of ledgerEntries) {
+      if (entry.type !== "return_charge" || !entry.shipmentId) continue;
+      fees.set(entry.shipmentId, (fees.get(entry.shipmentId) ?? 0) + Math.abs(Number(entry.amount) || 0));
+    }
+    return fees;
+  }, [ledgerEntries]);
   const uniqueReturnCount = clientSummaries.reduce((sum, summary) => sum + summary.uniqueReturns, 0);
 
   return <div className="page-stack">
@@ -592,7 +612,7 @@ export function ReturnsPage({ returns, clients, canManage, profileRole, onAdd, o
           const client = clients.find((row) => row.id === record.clientId);
           const isDuplicate = (duplicateCounts.get(returnIdentity(record)) ?? 0) > 1;
           return <tr key={record.id} className={isDuplicate ? "return-duplicate-row" : ""}><td><div className="table-primary">{record.orderNumber}</div><div className="table-secondary">AWB {record.awb}{record.returnAwb ? ` · Return ${record.returnAwb}` : ""}</div>{isDuplicate ? <div className="table-tertiary">Duplicate tracking record</div> : null}</td>
-            <td><div className="table-primary">{record.productName}</div><div className="table-secondary">{client?.name ?? "Client"} · Qty {record.quantity}</div><div className="table-tertiary">{record.reason || "No reason recorded"}</div></td>
+            <td><div className="table-primary">{record.productName}</div><div className="table-secondary">{client?.name ?? "Client"} · Qty {record.quantity}</div><div className="table-tertiary">{record.reason || "No reason recorded"}</div>{returnFees.get(record.shipmentId ?? "") ? <div className="table-secondary">{formatMoney(returnFees.get(record.shipmentId ?? "") ?? 0)} return fee deducted from payout</div> : null}</td>
             <td><span className={`condition-pill condition-${record.condition}`}>{conditionLabel(record.condition)}</span></td>
             <td><div className="evidence-buttons">{record.evidence.map((file, index) => <button key={file.path} className="button button-ghost button-small" type="button" onClick={() => onView(record, index)}>{file.contentType.startsWith("video/") ? "Video" : "Photo"} {index + 1}</button>)}{record.evidence.length === 0 ? <span className="table-secondary">No evidence</span> : null}</div>{canManage ? <button className={`share-button ${record.sharedWithClient ? "is-shared" : ""}`} type="button" onClick={() => onShare(record)}>{record.sharedWithClient ? "Visible to client" : "Share with client"}</button> : profileRole === "client" ? <span className="table-secondary">Shared with your panel</span> : null}</td>
             <td>{canManage ? <select className={`claim-select claim-${record.claimStatus}`} value={record.claimStatus} onChange={(event) => onClaimUpdate(record.id, event.target.value as ReturnRecord["claimStatus"])} aria-label={`Claim status for order ${record.orderNumber}`}><option value="not_raised">Not raised</option><option value="raised">Raised</option><option value="approved">Approved</option><option value="rejected">Rejected</option></select> : <span className={`condition-pill condition-${record.claimStatus}`}>{record.claimStatus.replace("_", " ")}</span>}{record.claimAmount > 0 ? <div className="table-secondary">{formatMoney(record.claimAmount)}</div> : null}</td><td>{formatDate(record.createdAt)}</td>{onDelete ? <td><button className="button button-secondary button-small danger-button" type="button" onClick={() => onDelete(record)} aria-label={`Delete return record for AWB ${record.awb}`}><Trash2 size={14} />Delete</button></td> : null}</tr>;

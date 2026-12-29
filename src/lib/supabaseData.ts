@@ -137,11 +137,15 @@ export async function loadWorkspaceSupabase(profile: UserProfile): Promise<Works
   };
 }
 
-export async function lookupShipmentByTrackingSupabase(candidates: string[]): Promise<Shipment | null> {
+export async function lookupShipmentByTrackingSupabase(candidates: string[], profile: UserProfile): Promise<Shipment | null> {
   if (!supabase) throw new Error("Supabase is not configured.");
+  const clientIds = profile.role === "admin" ? [] : profile.role === "client" ? (profile.clientId ? [profile.clientId] : []) : profile.clientIds ?? [];
+  if (profile.role !== "admin" && clientIds.length === 0) return null;
   for (const column of ["awb", "order_number", "sub_order_number"] as const) {
     for (const candidate of candidates) {
-      const { data, error } = await supabase.from("shipments").select("*").ilike(column, candidate).limit(2);
+      let query = supabase.from("shipments").select("*").ilike(column, candidate);
+      if (profile.role !== "admin") query = query.in("client_id", clientIds);
+      const { data, error } = await query.limit(2);
       if (error) throw error;
       if ((data?.length ?? 0) > 1) throw new Error("This tracking code matches multiple shipments. Select the correct order manually.");
       if (data?.[0]) return camelizeKeys(data[0]) as Shipment;

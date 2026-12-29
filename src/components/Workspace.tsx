@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Bell, ChevronDown, CircleUserRound, FileDown, LayoutDashboard, LogOut, Menu, PackageCheck, PackageOpen, RefreshCw, RotateCcw, Search, ShieldCheck, UploadCloud, UsersRound, WalletCards, X } from "lucide-react";
-import { clientPendingAmount, deleteClient, deleteLedgerEntry, deleteReturnRecord, deleteShipment, deleteUploadedFile, getShipmentLabelUrl, loadDailyActivity, loadStockInventory, loadWorkspace, normalizeAwb, updateReturnRecord } from "../lib/data";
+import { clientPendingAmount, deleteClient, deleteLedgerEntry, deleteReturnRecord, deleteShipment, deleteUploadedFile, getShipmentLabelUrl, loadDailyActivity, loadStockInventory, loadWorkspace, lookupShipmentByTrackingCode, normalizeAwb, RETURN_PROCESSING_FEE, updateReturnRecord } from "../lib/data";
 import { demoWorkspaceData } from "../lib/demoData";
 import type { Client, LedgerEntry, ProductPriceDefault, ReturnRecord, Shipment, StockMovement, StockProduct, UserProfile, WorkspaceData, EvidenceFile } from "../lib/types";
 import { AddClientModal, BulkDeleteShipmentsModal, ClientLoginModal, EditClientModal, EditShipmentModal, LedgerModal, MediaViewer, ReturnModal, StockEntryModal } from "./OperationModals";
 import { UploadLabelsPage } from "./UploadLabelsPage";
 import { BulkLabelPdfModal } from "./BulkLabelPdfModal";
-import { ClientsPage, DailyReportsPage, DashboardPage, LedgerPage, OrdersPage, ReturnsPage, StockPage, todayInputValue } from "./Pages";
+import { ClientsPage, DailyReportsPage, DashboardPage, formatMoney, LedgerPage, OrdersPage, ReturnsPage, StockPage, todayInputValue } from "./Pages";
 import { ShipmentNameRecoveryModal } from "./ShipmentNameRecoveryModal";
 
 type PageId = "dashboard" | "orders" | "upload" | "returns" | "clients" | "reports" | "ledger" | "stock";
@@ -68,6 +68,7 @@ export function Workspace({ user, profile, onLogout, demoMode = false }: { user:
   const [stockOpen, setStockOpen] = useState(false);
   const [stockProduct, setStockProduct] = useState<StockProduct | undefined>();
   const [returnOpen, setReturnOpen] = useState(false);
+  const [returnShipment, setReturnShipment] = useState<Shipment | null>(null);
   const [clientOpen, setClientOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
   const [loginClient, setLoginClient] = useState<Client | null>(null);
@@ -78,9 +79,12 @@ export function Workspace({ user, profile, onLogout, demoMode = false }: { user:
   const [editingShipment, setEditingShipment] = useState<Shipment | null>(null);
   const [selectedEvidence, setSelectedEvidence] = useState<{ returnId: string; file: EvidenceFile } | null>(null);
   const [search, setSearch] = useState("");
+  const [trackingLookupStatus, setTrackingLookupStatus] = useState<"idle" | "searching" | "not-found" | "error">("idle");
+  const [trackingLookupMessage, setTrackingLookupMessage] = useState("");
   const [selectedDate, setSelectedDate] = useState(todayInputValue());
   const dailyRequestId = useRef(0);
   const stockRequestId = useRef(0);
+  const trackingLookupRequestId = useRef(0);
   const canManage = !demoMode && (profile.role === "admin" || profile.role === "staff");
   const canDeleteOwnOrders = !demoMode && profile.role === "client";
   const canUpload = canManage || demoMode;
@@ -155,6 +159,60 @@ export function Workspace({ user, profile, onLogout, demoMode = false }: { user:
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => { void refreshDaily(selectedDate); }, [refreshDaily, selectedDate]);
   useEffect(() => {
+    const queryText = search.trim();
+    const needle = queryText.toLowerCase();
+    const trackingNeedle = normalizeAwb(queryText);
+    const hasLocalMatch = data.shipments.some((shipment) => {
+      const client = data.clients.find((item) => item.id === shipment.clientId);
+      const trackingMatch = Boolean(trackingNeedle) && [shipment.awb, shipment.orderNumber, shipment.subOrderNumber ?? ""]
+        .some((value) => normalizeAwb(value).includes(trackingNeedle));
+      return trackingMatch || [
+        shipment.orderNumber,
+        shipment.subOrderNumber,
+        shipment.awb,
+        shipment.customerName,
+        shipment.customerAddress,
+        client?.name,
+        ...((shipment.items ?? []).flatMap((item) => [item.productName, item.sku])),
+      ].some((value) => value?.toLowerCase().includes(needle));
+    });
+    const looksLikeTrackingId = normalizeAwb(queryText).length >= 8 && /^[a-z0-9\s-]+$/i.test(queryText);
+    if (demoMode || page !== "orders" || !looksLikeTrackingId || hasLocalMatch) {
+      setTrackingLookupStatus("idle");
+      setTrackingLookupMessage("");
+      return;
+    }
+
+    const requestId = ++trackingLookupRequestId.current;
+    setTrackingLookupStatus("searching");
+    setTrackingLookupMessage("");
+    const timerId = window.setTimeout(() => {
+      void lookupShipmentByTrackingCode(queryText, profile).then((shipment) => {
+        if (requestId !== trackingLookupRequestId.current) return;
+        if (!shipment) {
+          setTrackingLookupStatus("not-found");
+          setTrackingLookupMessage(`No saved order matches tracking ID ${queryText}.`);
+          return;
+        }
+        setData((current) => ({
+          ...current,
+          shipments: [
+            shipment,
+            ...current.shipments.filter((item) => item.id !== shipment.id && normalizeAwb(item.awb) !== normalizeAwb(shipment.awb)),
+          ],
+        }));
+      }).catch((issue) => {
+        if (requestId !== trackingLookupRequestId.current) return;
+        setTrackingLookupStatus("error");
+        setTrackingLookupMessage(issue instanceof Error ? issue.message : "Tracking ID could not be searched.");
+      });
+    }, 350);
+    return () => {
+      window.clearTimeout(timerId);
+      if (trackingLookupRequestId.current === requestId) trackingLookupRequestId.current += 1;
+    };
+  }, [search, page, demoMode, data.shipments, data.clients, profile]);
+  useEffect(() => {
     function syncPageFromUrl() {
       const requestedPage = pageFromPath(window.location.pathname);
       const nextPage = requestedPage && allowedPageIds.includes(requestedPage) ? requestedPage : "dashboard";
@@ -198,7 +256,11 @@ export function Workspace({ user, profile, onLogout, demoMode = false }: { user:
   }
 
   async function handleDeleteReturn(record: ReturnRecord) {
-    const confirmed = window.confirm(`Permanently delete the return inspection for AWB ${record.awb}? The original shipment will remain marked returned.`);
+    const fee = data.ledgerEntries
+      .filter((entry) => entry.type === "return_charge" && entry.shipmentId === record.shipmentId)
+      .reduce((sum, entry) => sum + Math.abs(Number(entry.amount) || 0), 0);
+    const feeNote = fee > 0 ? ` The ${formatMoney(fee)} return fee will also be reversed.` : "";
+    const confirmed = window.confirm(`Permanently delete the return inspection for AWB ${record.awb}?${feeNote} The original shipment will remain marked returned.`);
     if (!confirmed) return;
     try {
       await deleteReturnRecord(record.id);
@@ -350,10 +412,10 @@ export function Workspace({ user, profile, onLogout, demoMode = false }: { user:
     if (loading) return <div className="loading-panel"><span className="loader-mark" /><span>Loading your latest records…</span></div>;
     if (page === "upload") return null;
     if (page === "dashboard") return <DashboardPage clients={data.clients} balances={data.balances} shipments={data.shipments} returns={data.returns} ledgerEntries={data.ledgerEntries} dailyActivity={demoMode ? undefined : dailyActivity} dailyLoading={dailyLoading} selectedDate={selectedDate} onDateChange={setSelectedDate} onGoOrders={() => navigate("orders")} profileRole={profile.role} />;
-    if (page === "orders") return <OrdersPage shipments={data.shipments} clients={data.clients} canManage={canManage} canUpload={canUpload} search={search} onSearch={setSearch} onUpload={() => navigate("upload")} onBulkLabelPdf={() => setBulkLabelPdfOpen(true)} onBulkDelete={canAdmin ? () => setBulkDeleteOpen(true) : undefined} onRecoverNames={canAdmin ? () => setNameRecoveryOpen(true) : undefined} onEdit={setEditingShipment} onDelete={canManage || canDeleteOwnOrders ? handleDeleteShipment : undefined} onDownloadLabel={(shipment) => void handleDownloadLabel(shipment)} />;
+    if (page === "orders") return <OrdersPage shipments={data.shipments} clients={data.clients} canManage={canManage} canUpload={canUpload} search={search} trackingLookupStatus={trackingLookupStatus} trackingLookupMessage={trackingLookupMessage} onSearch={setSearch} onUpload={() => navigate("upload")} onBulkLabelPdf={() => setBulkLabelPdfOpen(true)} onBulkDelete={canAdmin ? () => setBulkDeleteOpen(true) : undefined} onRecoverNames={canAdmin ? () => setNameRecoveryOpen(true) : undefined} onEdit={setEditingShipment} onDelete={canManage || canDeleteOwnOrders ? handleDeleteShipment : undefined} onReturn={canManage ? (shipment) => { setReturnShipment(shipment); setReturnOpen(true); } : undefined} hasReturn={(shipment) => data.returns.some((record) => record.shipmentId === shipment.id || normalizeAwb(record.awb) === normalizeAwb(shipment.awb))} onDownloadLabel={(shipment) => void handleDownloadLabel(shipment)} />;
     if (page === "reports") return <DailyReportsPage clients={data.clients} balances={data.balances} shipments={data.shipments} dailyShipments={demoMode ? undefined : dailyActivity.shipments} entries={data.ledgerEntries} dailyEntries={demoMode ? undefined : dailyActivity.ledgerEntries} dailyLoading={dailyLoading} selectedDate={selectedDate} onDateChange={setSelectedDate} profileRole={profile.role} />;
     if (page === "stock" && canAdmin) return <StockPage products={stockProducts} movements={stockMovements} loading={stockLoading} selectedDate={selectedDate} onDateChange={setSelectedDate} onAddStock={(product) => { setStockProduct(product); setStockOpen(true); }} onRestock={(product) => { setStockProduct(product); setStockOpen(true); }} />;
-    if (page === "returns") return <ReturnsPage returns={data.returns} clients={data.clients} canManage={canManage} profileRole={profile.role} onAdd={() => setReturnOpen(true)} onView={(record, fileIndex) => setSelectedEvidence({ returnId: record.id, file: record.evidence[fileIndex] })} onShare={(record) => void handleShare(record)} onClaimUpdate={(id, status) => void handleClaimUpdate(id, status)} onDelete={(record) => void handleDeleteReturn(record)} />;
+    if (page === "returns") return <ReturnsPage returns={data.returns} clients={data.clients} ledgerEntries={data.ledgerEntries} canManage={canManage} profileRole={profile.role} onAdd={() => { setReturnShipment(null); setReturnOpen(true); }} onView={(record, fileIndex) => setSelectedEvidence({ returnId: record.id, file: record.evidence[fileIndex] })} onShare={(record) => void handleShare(record)} onClaimUpdate={(id, status) => void handleClaimUpdate(id, status)} onDelete={(record) => void handleDeleteReturn(record)} />;
     if (page === "clients") return <ClientsPage clients={data.clients} balances={data.balances} shipments={data.shipments} ledgerEntries={data.ledgerEntries} canAdd={canAdmin} canRecordPayment={canAdmin} canManageWallet={canAdmin} onAdd={() => setClientOpen(true)} onRecordPayment={openClientPayment} onWalletEntry={openWalletEntry} onEditClient={setEditingClient} onManageLogin={setLoginClient} onDeleteClient={canAdmin ? handleDeleteClient : undefined} />;
     return <LedgerPage clients={data.clients} balances={data.balances} shipments={data.shipments} dailyShipments={demoMode ? undefined : dailyActivity.shipments} entries={data.ledgerEntries} dailyEntries={demoMode ? undefined : dailyActivity.ledgerEntries} dailyLoading={dailyLoading} selectedDate={selectedDate} onDateChange={setSelectedDate} canAdd={canManage} onAdd={openLedgerEntry} onDelete={canAdmin ? handleDeleteLedgerEntry : undefined} profileRole={profile.role} />;
   }
@@ -389,7 +451,7 @@ export function Workspace({ user, profile, onLogout, demoMode = false }: { user:
     {bulkLabelPdfOpen ? <BulkLabelPdfModal shipments={data.shipments} onClose={() => setBulkLabelPdfOpen(false)} /> : null}
     {bulkDeleteOpen && canAdmin ? <BulkDeleteShipmentsModal shipments={data.shipments} clients={data.clients} returns={data.returns} ledgerEntries={data.ledgerEntries} onClose={() => setBulkDeleteOpen(false)} onDeleteShipment={(shipment) => deleteShipment(shipment.id)} onComplete={handleOperationsSaved} /> : null}
     {nameRecoveryOpen && canAdmin ? <ShipmentNameRecoveryModal shipments={data.shipments} onClose={() => setNameRecoveryOpen(false)} onSaved={handleOperationsSaved} /> : null}
-    {returnOpen ? <ReturnModal clients={data.clients} shipments={data.shipments} returns={data.returns} profile={profile} onClose={() => setReturnOpen(false)} onSaved={handleOperationsSaved} /> : null}
+    {returnOpen ? <ReturnModal key={returnShipment?.id ?? "new-return"} clients={data.clients} shipments={data.shipments} returns={data.returns} profile={profile} initialShipment={returnShipment ?? undefined} onClose={() => { setReturnOpen(false); setReturnShipment(null); }} onSaved={async () => { await handleOperationsSaved(); showNotice(`Return recorded. ₹${RETURN_PROCESSING_FEE} deducted from client payout and shared with the client.`); }} /> : null}
     {clientOpen ? <AddClientModal profile={profile} onClose={() => setClientOpen(false)} onSaved={() => refresh(true)} /> : null}
     {editingClient ? <EditClientModal client={editingClient} onClose={() => setEditingClient(null)} onSaved={async () => { await refresh(true); showNotice("Client details updated."); }} /> : null}
     {loginClient ? <ClientLoginModal client={loginClient} onClose={() => setLoginClient(null)} onSaved={async () => { await refresh(true); showNotice("Client login saved."); }} /> : null}

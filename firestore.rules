@@ -54,7 +54,8 @@ service cloud.firestore {
     match /awbIndex/{key} {
       allow read: if isAdmin() || (activeUser() && userData().role == 'staff');
       allow create: if activeUser() && (isAdmin() || userData().role == 'staff');
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if false;
     }
 
     match /returns/{returnId} {
@@ -63,13 +64,14 @@ service cloud.firestore {
       allow create: if canManageClient(request.resource.data.clientId);
       allow update: if canManageClient(resource.data.clientId)
         && request.resource.data.clientId == resource.data.clientId;
-      allow delete: if isAdmin();
+      allow delete: if canManageClient(resource.data.clientId);
     }
 
     match /ledgerEntries/{entryId} {
       allow read: if canReadClient(resource.data.clientId);
       allow create: if canManageClient(request.resource.data.clientId);
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if canManageClient(resource.data.clientId) && resource.data.type == 'return_charge';
     }
 
     match /clientBalances/{clientId} {

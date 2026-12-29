@@ -1,7 +1,7 @@
 import { Check, Copy, FileImage, FileVideo, KeyRound, LoaderCircle, Plus, Trash2, UploadCloud, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { ReactNode } from "react";
-import { createClient, createLedgerEntry, createReturnRecord, deleteUploadedFile, getProtectedFileUrl, lookupShipmentByTrackingCode, PRIVATE_STORAGE_ENABLED, newReturnId, normalizeAwb, receiveStock, updateClientDetails, updateShipmentDetails, uploadReturnFile } from "../lib/data";
+import { createClient, createLedgerEntry, createReturnRecord, deleteUploadedFile, getProtectedFileUrl, lookupShipmentByTrackingCode, PRIVATE_STORAGE_ENABLED, newReturnId, normalizeAwb, receiveStock, RETURN_PROCESSING_FEE, updateClientDetails, updateShipmentDetails, uploadReturnFile } from "../lib/data";
 import { saveClientLogin } from "../lib/clientLogin";
 import type { Client, EvidenceFile, LedgerEntry, LedgerType, ReturnCondition, ReturnRecord, Shipment, StockProduct, StockReceipt, UserProfile } from "../lib/types";
 
@@ -291,12 +291,12 @@ function findShipmentByTrackingCode(value: string, shipments: Shipment[]) {
   return partialMatches.length === 1 ? partialMatches[0] : undefined;
 }
 
-export function ReturnModal({ clients, shipments, returns, profile, onClose, onSaved }: { clients: Client[]; shipments: Shipment[]; returns: ReturnRecord[]; profile: UserProfile; onClose: () => void; onSaved: () => Promise<void> }) {
+export function ReturnModal({ clients, shipments, returns, profile, initialShipment, onClose, onSaved }: { clients: Client[]; shipments: Shipment[]; returns: ReturnRecord[]; profile: UserProfile; initialShipment?: Shipment; onClose: () => void; onSaved: () => Promise<void> }) {
   const initialClientId = profile.role === "client" ? profile.clientId ?? "" : "";
-  const [clientId, setClientId] = useState(initialClientId);
-  const [shipmentId, setShipmentId] = useState("");
-  const [trackingIdInput, setTrackingIdInput] = useState("");
-  const [foundShipment, setFoundShipment] = useState<Shipment | null>(null);
+  const [clientId, setClientId] = useState(initialShipment?.clientId ?? initialClientId);
+  const [shipmentId, setShipmentId] = useState(initialShipment?.id ?? "");
+  const [trackingIdInput, setTrackingIdInput] = useState(initialShipment?.awb ?? "");
+  const [foundShipment, setFoundShipment] = useState<Shipment | null>(initialShipment ?? null);
   const [returnAwb, setReturnAwb] = useState("");
   const [reason, setReason] = useState("");
   const [condition, setCondition] = useState<ReturnCondition>("quarantine");
@@ -306,7 +306,7 @@ export function ReturnModal({ clients, shipments, returns, profile, onClose, onS
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [lookupLoading, setLookupLoading] = useState(false);
-  const [scanStatus, setScanStatus] = useState<"idle" | "found" | "not-found" | "error">("idle");
+  const [scanStatus, setScanStatus] = useState<"idle" | "found" | "not-found" | "error">(initialShipment ? "found" : "idle");
   const scanTimer = useRef<number | null>(null);
   const scanRequest = useRef(0);
 
@@ -351,7 +351,7 @@ export function ReturnModal({ clients, shipments, returns, profile, onClose, onS
     setLookupLoading(true);
     setScanStatus("idle");
     try {
-      const match = await lookupShipmentByTrackingCode(value);
+      const match = await lookupShipmentByTrackingCode(value, profile);
       if (request !== scanRequest.current) return;
       if (!match) {
         setShipmentId("");
@@ -423,7 +423,7 @@ export function ReturnModal({ clients, shipments, returns, profile, onClose, onS
         condition,
         notes: notes.trim(),
         evidence,
-        sharedWithClient: false,
+        sharedWithClient: true,
         claimStatus: "not_raised",
         claimAmount: 0,
       }, id);
@@ -438,7 +438,7 @@ export function ReturnModal({ clients, shipments, returns, profile, onClose, onS
     }
   }
 
-  return <Modal title="Record a return" description={PRIVATE_STORAGE_ENABLED ? "Attach optional return parcel photos and an unboxing video." : "Supabase private storage is not configured; return evidence cannot be uploaded."} onClose={onClose} wide>
+  return <Modal title="Record a return" description={`A ₹${RETURN_PROCESSING_FEE} return fee is deducted from the client payout, and the return is shared with the client automatically.${PRIVATE_STORAGE_ENABLED ? " Attach optional return parcel photos and an unboxing video." : " Supabase private storage is not configured; return evidence cannot be uploaded."}`} onClose={onClose} wide>
     <form className="modal-form" onSubmit={submit}>
       <div className="form-grid">
         <label className="form-field"><span className="field-label">Scan tracking ID / AWB</span><input className="input" autoFocus value={trackingIdInput} onChange={(event) => handleTrackingInput(event.target.value)} onKeyDown={(event) => { if (event.key !== "Enter") return; event.preventDefault(); cancelScanTimer(); void resolveTrackingCode(event.currentTarget.value); }} placeholder="Scan barcode or type the exact AWB" /><small className="field-help">{lookupLoading ? "Searching all saved shipments…" : scanStatus === "not-found" ? "No saved shipment matches this tracking ID. Check the barcode and scan again." : "A barcode scanner can type the AWB here; client and order details fill automatically."}</small></label>

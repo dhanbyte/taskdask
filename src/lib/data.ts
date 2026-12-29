@@ -1,6 +1,5 @@
 import {
   collection,
-  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -23,6 +22,8 @@ import { requireFirebase } from "./firebase";
 import { supabase } from "./supabase";
 import { createClientSupabase, createLedgerEntrySupabase, createReturnRecordSupabase, createShipmentSupabase, deleteClientSupabase, deleteLedgerEntrySupabase, deleteReturnRecordSupabase, deleteShipmentSupabase, downloadSupabaseFile, loadClientHistorySupabase, loadDailyActivitySupabase, loadStockInventorySupabase, loadWorkspaceSupabase, lookupShipmentByTrackingSupabase, receiveStockSupabase, removeSupabaseFile, saveProductPriceDefaultSupabase, updateClientDetailsSupabase, updateReturnRecordSupabase, updateShipmentDetailsSupabase, updateShipmentStatusSupabase, uploadSupabaseFile } from "./supabaseData";
 import type { Client, ClientBalance, EvidenceFile, LedgerEntry, ProductPriceDefault, ReturnRecord, Shipment, ShipmentItem, StockReceipt, UserProfile, WorkspaceData } from "./types";
+
+export const RETURN_PROCESSING_FEE = 20;
 
 const PAGE_LIMIT = 500;
 const PRODUCT_PRICE_CACHE_KEY = "parceldesk.product-price-defaults.v1";
@@ -359,20 +360,29 @@ export function normalizeAwb(value: string) {
   return (value ?? "").toUpperCase().replace(/[\s-]/g, "").trim();
 }
 
-export async function lookupShipmentByTrackingCode(value: string): Promise<Shipment | null> {
+export async function lookupShipmentByTrackingCode(value: string, profile: UserProfile): Promise<Shipment | null> {
   const candidates = Array.from(new Set([
     value.toUpperCase().replace(/[^A-Z0-9]/g, ""),
     ...value.toUpperCase().split(/[^A-Z0-9]+/).map((part) => part.trim()),
   ])).filter((candidate) => candidate.length >= 4);
   if (!candidates.length) return null;
-  if (supabase) return lookupShipmentByTrackingSupabase(candidates);
+  if (supabase) return lookupShipmentByTrackingSupabase(candidates, profile);
 
   const { db } = requireFirebase();
+  const ids = profile.role === "admin" ? [] : clientIdsFor(profile);
+  if (profile.role !== "admin" && ids.length === 0) return null;
+  const accessGroups = profile.role === "admin" ? [null] : chunks(ids, 30);
   for (const candidate of candidates) {
     for (const field of ["awb", "orderNumber", "subOrderNumber"] as const) {
-      const snapshot = await withFirestoreContext("shipments", getDocs(query(collection(db, "shipments"), where(field, "==", candidate), limit(2))));
-      if (snapshot.size > 1) throw new Error("This tracking code matches multiple shipments. Select the correct order manually.");
-      const matched = snapshot.docs[0];
+      const snapshots = await Promise.all(accessGroups.map((group) => {
+        const constraints: QueryConstraint[] = [];
+        if (group) constraints.push(where("clientId", "in", group));
+        constraints.push(where(field, "==", candidate), limit(2));
+        return withFirestoreContext("shipments", getDocs(query(collection(db, "shipments"), ...constraints)));
+      }));
+      const matches = snapshots.flatMap((snapshot) => snapshot.docs);
+      if (matches.length > 1) throw new Error("This tracking code matches multiple shipments. Select the correct order manually.");
+      const matched = matches[0];
       if (matched) return { id: matched.id, ...matched.data() } as Shipment;
     }
   }
@@ -508,12 +518,51 @@ export async function createReturnRecord(
   if (!record.shipmentId) throw new Error("Choose the original shipment before saving a return.");
   const returnRef = doc(db, "returns", id);
   const shipmentRef = doc(db, "shipments", record.shipmentId);
+  const ledgerRef = doc(db, "ledgerEntries", `${id}-return-fee`);
+  const balanceRef = doc(db, "clientBalances", record.clientId);
+  if ((await getDoc(returnRef)).exists()) return id;
+  const existingReturns = await getDocs(query(collection(db, "returns"), where("clientId", "==", record.clientId), where("shipmentId", "==", record.shipmentId)));
+  if (existingReturns.docs.some((item) => normalizeAwb(String(item.data().returnAwb ?? "")) === normalizeAwb(record.returnAwb ?? ""))) {
+    throw new Error("A return with this shipment and return tracking ID is already recorded.");
+  }
   await runTransaction(db, async (transaction) => {
-    const shipmentSnapshot = await transaction.get(shipmentRef);
+    const [existingReturn, shipmentSnapshot, balanceSnapshot] = await Promise.all([
+      transaction.get(returnRef),
+      transaction.get(shipmentRef),
+      transaction.get(balanceRef),
+    ]);
+    if (existingReturn.exists()) return;
     if (!shipmentSnapshot.exists()) throw new Error("The original shipment no longer exists.");
     if (shipmentSnapshot.data().clientId !== record.clientId) throw new Error("This return must use a shipment from the selected client.");
+
+    const balance = balanceSnapshot.exists() ? balanceSnapshot.data() : { payable: 0, receivable: 0, cash: 0, walletBalance: 0 };
     transaction.set(returnRef, { ...record, createdBy: profile.uid, createdAt: serverTimestamp() });
     transaction.update(shipmentRef, { status: "returned", updatedAt: serverTimestamp() });
+    transaction.set(ledgerRef, {
+      clientId: record.clientId,
+      shipmentId: record.shipmentId,
+      orderNumber: record.orderNumber,
+      type: "return_charge",
+      amount: RETURN_PROCESSING_FEE,
+      direction: "out",
+      payableDelta: -RETURN_PROCESSING_FEE,
+      receivableDelta: 0,
+      cashDelta: 0,
+      walletDelta: 0,
+      description: "Return processing fee deducted from client payout",
+      reference: record.awb,
+      createdBy: profile.uid,
+      createdAt: serverTimestamp(),
+    });
+    transaction.set(balanceRef, {
+      clientId: record.clientId,
+      payable: Number(balance.payable ?? 0) - RETURN_PROCESSING_FEE,
+      receivable: Number(balance.receivable ?? 0),
+      cash: Number(balance.cash ?? 0),
+      walletBalance: Number(balance.walletBalance ?? 0),
+      createdAt: balance.createdAt ?? serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
   });
   return id;
 }
@@ -553,7 +602,33 @@ export async function deleteReturnRecord(id: string) {
   }
 
   const { db } = requireFirebase();
-  await deleteDoc(doc(db, "returns", id));
+  const returnRef = doc(db, "returns", id);
+  const feeRef = doc(db, "ledgerEntries", `${id}-return-fee`);
+  await runTransaction(db, async (transaction) => {
+    const returnSnapshot = await transaction.get(returnRef);
+    if (!returnSnapshot.exists()) return;
+    const record = returnSnapshot.data() as ReturnRecord;
+    const balanceRef = doc(db, "clientBalances", record.clientId);
+    const [feeSnapshot, balanceSnapshot] = await Promise.all([
+      transaction.get(feeRef),
+      transaction.get(balanceRef),
+    ]);
+    transaction.delete(returnRef);
+    if (!feeSnapshot.exists()) return;
+
+    const fee = feeSnapshot.data() as LedgerEntry;
+    const balance = balanceSnapshot.exists() ? balanceSnapshot.data() : { payable: 0, receivable: 0, cash: 0, walletBalance: 0 };
+    transaction.delete(feeRef);
+    transaction.set(balanceRef, {
+      clientId: record.clientId,
+      payable: Number(balance.payable ?? 0) - Number(fee.payableDelta ?? 0),
+      receivable: Number(balance.receivable ?? 0) - Number(fee.receivableDelta ?? 0),
+      cash: Number(balance.cash ?? 0) - Number(fee.cashDelta ?? 0),
+      walletBalance: Number(balance.walletBalance ?? 0) - Number(fee.walletDelta ?? 0),
+      createdAt: balance.createdAt ?? serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  });
 }
 
 export async function createLedgerEntry(
