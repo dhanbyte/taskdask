@@ -15,7 +15,7 @@ function response(body: Record<string, unknown>, status = 200) {
 function getAdminApiKey() {
   try {
     const keys = JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") || "{}") as Record<string, unknown>;
-    const key = keys.parceldesk_edge;
+    const key = keys.default ?? keys.parceldesk_edge;
     return typeof key === "string" ? key : "";
   } catch {
     return "";
@@ -29,7 +29,7 @@ Deno.serve(async (request) => {
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
   const secretKey = getAdminApiKey();
   const authorization = request.headers.get("Authorization");
-  if (!supabaseUrl || !secretKey || !authorization) return response({ error: "Supabase function is not configured. Add the 'parceldesk_edge' secret API key." }, 500);
+  if (!supabaseUrl || !secretKey || !authorization) return response({ error: "Supabase admin API key is unavailable to this Edge Function." }, 500);
 
   const adminClient = createClient(supabaseUrl, secretKey, { auth: { autoRefreshToken: false, persistSession: false } });
   const token = authorization.replace(/^Bearer\s+/i, "");
