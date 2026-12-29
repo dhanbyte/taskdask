@@ -1,24 +1,41 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Bell, ChevronDown, CircleUserRound, LayoutDashboard, LogOut, Menu, PackageCheck, PackageOpen, RefreshCw, RotateCcw, Search, ShieldCheck, UploadCloud, UsersRound, WalletCards, X } from "lucide-react";
+import { Activity, Bell, ChevronDown, CircleUserRound, FileDown, LayoutDashboard, LogOut, Menu, PackageCheck, PackageOpen, RefreshCw, RotateCcw, Search, ShieldCheck, UploadCloud, UsersRound, WalletCards, X } from "lucide-react";
 import { clientPendingAmount, deleteClient, deleteLedgerEntry, deleteReturnRecord, deleteShipment, deleteUploadedFile, getShipmentLabelUrl, loadDailyActivity, loadStockInventory, loadWorkspace, normalizeAwb, updateReturnRecord } from "../lib/data";
 import { demoWorkspaceData } from "../lib/demoData";
 import type { Client, LedgerEntry, ProductPriceDefault, ReturnRecord, Shipment, StockMovement, StockProduct, UserProfile, WorkspaceData, EvidenceFile } from "../lib/types";
 import { AddClientModal, BulkDeleteShipmentsModal, ClientLoginModal, EditClientModal, EditShipmentModal, LedgerModal, MediaViewer, ReturnModal, StockEntryModal } from "./OperationModals";
 import { UploadLabelsPage } from "./UploadLabelsPage";
 import { BulkLabelPdfModal } from "./BulkLabelPdfModal";
-import { ClientsPage, DashboardPage, LedgerPage, OrdersPage, ReturnsPage, StockPage, todayInputValue } from "./Pages";
+import { ClientsPage, DailyReportsPage, DashboardPage, LedgerPage, OrdersPage, ReturnsPage, StockPage, todayInputValue } from "./Pages";
 import { ShipmentNameRecoveryModal } from "./ShipmentNameRecoveryModal";
 
-type PageId = "dashboard" | "orders" | "upload" | "returns" | "clients" | "ledger" | "stock";
+type PageId = "dashboard" | "orders" | "upload" | "returns" | "clients" | "reports" | "ledger" | "stock";
 const navItems: { id: PageId; label: string; icon: typeof LayoutDashboard }[] = [
   { id: "dashboard", label: "Overview", icon: LayoutDashboard },
   { id: "orders", label: "Orders & labels", icon: PackageOpen },
   { id: "upload", label: "Upload labels", icon: UploadCloud },
   { id: "returns", label: "Returns & RTO", icon: RotateCcw },
   { id: "clients", label: "Clients", icon: UsersRound },
+  { id: "reports", label: "PDF Reports", icon: FileDown },
   { id: "ledger", label: "Money ledger", icon: WalletCards },
   { id: "stock", label: "Stock", icon: PackageCheck },
 ];
+
+const pagePaths: Record<PageId, string> = {
+  dashboard: "/overview",
+  orders: "/orders",
+  upload: "/upload",
+  returns: "/returns",
+  clients: "/clients",
+  reports: "/reports",
+  ledger: "/ledger",
+  stock: "/stock",
+};
+
+function pageFromPath(path: string): PageId | undefined {
+  if (path === "/") return "dashboard";
+  return (Object.entries(pagePaths).find(([, route]) => route === path)?.[0] as PageId | undefined);
+}
 
 const titles: Record<PageId, { title: string; subtitle: string }> = {
   dashboard: { title: "Overview", subtitle: "A clear view of orders, returns and balances." },
@@ -26,6 +43,7 @@ const titles: Record<PageId, { title: string; subtitle: string }> = {
   upload: { title: "Upload labels", subtitle: "Upload and review shipment labels; your batch stays saved while you move around the workspace." },
   returns: { title: "Returns & RTO", subtitle: "Inspect returned products and keep evidence with each order." },
   clients: { title: "Clients", subtitle: "Keep panel details and balances organized by client." },
+  reports: { title: "PDF Reports", subtitle: "Create a date-specific client order report without label images." },
   ledger: { title: "Money ledger", subtitle: "Reconcile settlements, client payouts and amounts due." },
   stock: { title: "Stock", subtitle: "Track stock receipts, dispatched units and internal product margin." },
 };
@@ -37,7 +55,7 @@ export function Workspace({ user, profile, onLogout, demoMode = false }: { user:
   const [stockLoading, setStockLoading] = useState(false);
   const [dailyActivity, setDailyActivity] = useState<Pick<WorkspaceData, "shipments" | "returns" | "ledgerEntries">>({ shipments: [], returns: [], ledgerEntries: [] });
   const [dailyLoading, setDailyLoading] = useState(!demoMode);
-  const [page, setPage] = useState<PageId>("dashboard");
+  const [page, setPage] = useState<PageId>(() => pageFromPath(window.location.pathname) ?? "dashboard");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -70,6 +88,7 @@ export function Workspace({ user, profile, onLogout, demoMode = false }: { user:
   const nav = navItems
     .filter((item) => (profile.role !== "client" || (item.id !== "clients" && item.id !== "stock")) && (canAdmin || item.id !== "stock") && (canUpload || item.id !== "upload"))
     .map((item) => profile.role === "client" && item.id === "ledger" ? { ...item, label: "My wallet" } : item);
+  const allowedPageIds = nav.map((item) => item.id);
   const pageInfo = profile.role === "client" && page === "ledger"
     ? { title: "My wallet", subtitle: "See your current balance and account history." }
     : titles[page];
@@ -135,6 +154,19 @@ export function Workspace({ user, profile, onLogout, demoMode = false }: { user:
 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => { void refreshDaily(selectedDate); }, [refreshDaily, selectedDate]);
+  useEffect(() => {
+    function syncPageFromUrl() {
+      const requestedPage = pageFromPath(window.location.pathname);
+      const nextPage = requestedPage && allowedPageIds.includes(requestedPage) ? requestedPage : "dashboard";
+      if (window.location.pathname !== pagePaths[nextPage]) window.history.replaceState(null, "", pagePaths[nextPage]);
+      if (nextPage === "upload") setUploadPageReady(true);
+      setPage(nextPage);
+    }
+
+    syncPageFromUrl();
+    window.addEventListener("popstate", syncPageFromUrl);
+    return () => window.removeEventListener("popstate", syncPageFromUrl);
+  }, [canAdmin, canUpload, profile.role]);
   useEffect(() => {
     if (canAdmin && page === "stock") void refreshStock();
   }, [canAdmin, page, refreshStock]);
@@ -309,6 +341,7 @@ export function Workspace({ user, profile, onLogout, demoMode = false }: { user:
 
   function navigate(nextPage: PageId) {
     if (nextPage === "upload") setUploadPageReady(true);
+    if (window.location.pathname !== pagePaths[nextPage]) window.history.pushState(null, "", pagePaths[nextPage]);
     setPage(nextPage);
     setMobileNavOpen(false);
   }
@@ -318,6 +351,7 @@ export function Workspace({ user, profile, onLogout, demoMode = false }: { user:
     if (page === "upload") return null;
     if (page === "dashboard") return <DashboardPage clients={data.clients} balances={data.balances} shipments={data.shipments} returns={data.returns} ledgerEntries={data.ledgerEntries} dailyActivity={demoMode ? undefined : dailyActivity} dailyLoading={dailyLoading} selectedDate={selectedDate} onDateChange={setSelectedDate} onGoOrders={() => navigate("orders")} profileRole={profile.role} />;
     if (page === "orders") return <OrdersPage shipments={data.shipments} clients={data.clients} canManage={canManage} canUpload={canUpload} search={search} onSearch={setSearch} onUpload={() => navigate("upload")} onBulkLabelPdf={() => setBulkLabelPdfOpen(true)} onBulkDelete={canAdmin ? () => setBulkDeleteOpen(true) : undefined} onRecoverNames={canAdmin ? () => setNameRecoveryOpen(true) : undefined} onEdit={setEditingShipment} onDelete={canManage || canDeleteOwnOrders ? handleDeleteShipment : undefined} onDownloadLabel={(shipment) => void handleDownloadLabel(shipment)} />;
+    if (page === "reports") return <DailyReportsPage clients={data.clients} balances={data.balances} shipments={data.shipments} dailyShipments={demoMode ? undefined : dailyActivity.shipments} entries={data.ledgerEntries} dailyEntries={demoMode ? undefined : dailyActivity.ledgerEntries} dailyLoading={dailyLoading} selectedDate={selectedDate} onDateChange={setSelectedDate} profileRole={profile.role} />;
     if (page === "stock" && canAdmin) return <StockPage products={stockProducts} movements={stockMovements} loading={stockLoading} selectedDate={selectedDate} onDateChange={setSelectedDate} onAddStock={(product) => { setStockProduct(product); setStockOpen(true); }} onRestock={(product) => { setStockProduct(product); setStockOpen(true); }} />;
     if (page === "returns") return <ReturnsPage returns={data.returns} clients={data.clients} canManage={canManage} profileRole={profile.role} onAdd={() => setReturnOpen(true)} onView={(record, fileIndex) => setSelectedEvidence({ returnId: record.id, file: record.evidence[fileIndex] })} onShare={(record) => void handleShare(record)} onClaimUpdate={(id, status) => void handleClaimUpdate(id, status)} onDelete={(record) => void handleDeleteReturn(record)} />;
     if (page === "clients") return <ClientsPage clients={data.clients} balances={data.balances} shipments={data.shipments} ledgerEntries={data.ledgerEntries} canAdd={canAdmin} canRecordPayment={canAdmin} canManageWallet={canAdmin} onAdd={() => setClientOpen(true)} onRecordPayment={openClientPayment} onWalletEntry={openWalletEntry} onEditClient={setEditingClient} onManageLogin={setLoginClient} onDeleteClient={canAdmin ? handleDeleteClient : undefined} />;
@@ -332,14 +366,18 @@ export function Workspace({ user, profile, onLogout, demoMode = false }: { user:
       <div className="sidebar-label">WORKSPACE</div>
       <nav className="main-nav" aria-label="Main navigation">{nav.map((item) => {
         const Icon = item.icon;
-        return <button type="button" key={item.id} className={`nav-item ${page === item.id ? "nav-active" : ""}`} onClick={() => navigate(item.id)}><Icon size={18} /><span>{item.label}</span>{item.id === "returns" && countOpenReturns > 0 ? <em>{countOpenReturns}</em> : null}</button>;
+        return <a href={pagePaths[item.id]} key={item.id} className={`nav-item ${page === item.id ? "nav-active" : ""}`} aria-current={page === item.id ? "page" : undefined} onClick={(event) => {
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          navigate(item.id);
+        }}><Icon size={18} /><span>{item.label}</span>{item.id === "returns" && countOpenReturns > 0 ? <em>{countOpenReturns}</em> : null}</a>;
       })}</nav>
       <div className="sidebar-spacer" />
       <div className="sidebar-help"><div className="help-icon"><Activity size={17} /></div><div><strong>Keep records current</strong><small>Refresh after updating a panel.</small></div><button className="icon-button" type="button" onClick={() => { void refresh(true); if (canAdmin && page === "stock") void refreshStock(); }} aria-label="Refresh records"><RefreshCw size={15} /></button></div>
       <div className="sidebar-profile"><span className="profile-avatar"><CircleUserRound size={18} /></span><div><strong>{profile.name || user.email || "Workspace user"}</strong><small>{demoMode ? "Read-only demo" : profile.role === "admin" ? "Administrator" : profile.role === "staff" ? "Operations staff" : "Client access"}</small></div><button className="icon-button" type="button" onClick={() => void onLogout()} aria-label={demoMode ? "Exit demo" : "Sign out"}><LogOut size={16} /></button></div>
     </aside>
     <main className="main-area">
-      <header className="topbar"><div className="topbar-leading"><button className="mobile-menu icon-button" type="button" onClick={() => setMobileNavOpen(true)} aria-label="Open navigation"><Menu size={20} /></button><div className="breadcrumb"><span>Workspace</span><b>/</b><strong>{pageInfo.title}</strong></div></div><div className="topbar-actions"><label className="global-search"><Search size={16} /><input aria-label="Search all orders" value={search} onChange={(event) => { setSearch(event.target.value); if (event.target.value) setPage("orders"); }} placeholder="Search order, AWB, SKU…" /><kbd>⌘ K</kbd></label><button className={`icon-button notification-button ${countOpenReturns ? "has-dot" : ""}`} type="button" onClick={() => navigate("returns")} aria-label={`${countOpenReturns} returns need inspection`}><Bell size={18} /></button><span className="topbar-divider" /><span className="topbar-date">{new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "short", year: "numeric" }).format(new Date())}</span></div></header>
+      <header className="topbar"><div className="topbar-leading"><button className="mobile-menu icon-button" type="button" onClick={() => setMobileNavOpen(true)} aria-label="Open navigation"><Menu size={20} /></button><div className="breadcrumb"><span>Workspace</span><b>/</b><strong>{pageInfo.title}</strong></div></div><div className="topbar-actions"><label className="global-search"><Search size={16} /><input aria-label="Search all orders" value={search} onChange={(event) => { setSearch(event.target.value); if (event.target.value) navigate("orders"); }} placeholder="Search order, AWB, SKU…" /><kbd>⌘ K</kbd></label><button className={`icon-button notification-button ${countOpenReturns ? "has-dot" : ""}`} type="button" onClick={() => navigate("returns")} aria-label={`${countOpenReturns} returns need inspection`}><Bell size={18} /></button><span className="topbar-divider" /><span className="topbar-date">{new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "short", year: "numeric" }).format(new Date())}</span></div></header>
       {demoMode ? <div className="demo-banner" role="status"><strong>Demo preview</strong><span>Label OCR runs in this browser; saved demo rows are temporary and never reach Supabase.</span><button type="button" onClick={() => void onLogout()}>Exit demo</button></div> : null}
       <section className="page-heading"><div><span className="eyebrow">PARCEL DESK / {demoMode ? "DEMO PREVIEW" : "OPERATIONS"}</span><h1>{pageInfo.title}</h1><p>{pageInfo.subtitle}</p></div></section>
       {!demoMode && profile.role === "client" ? <div className="client-readonly-banner" role="status">View-only client access · contact your administrator to correct order or payment details.</div> : null}

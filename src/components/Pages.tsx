@@ -804,25 +804,36 @@ function ClientDetailsModal({ client, shipments, ledgerEntries, clientBalance, c
 async function printDailyClientBill(client: Client, selectedDate: string, shipments: Shipment[], entries: LedgerEntry[]) {
   const popup = window.open("", "_blank", "width=1000,height=800");
   if (!popup) return false;
-  popup.document.write("<!doctype html><title>Preparing PDF</title><p>Preparing statement and label previews…</p>");
+  popup.document.write("<!doctype html><title>Preparing PDF</title><p>Preparing daily order report…</p>");
   const clientShipments = shipments.filter((shipment) => shipment.clientId === client.id && dayMatches(shipment.createdAt, selectedDate));
   const clientEntries = entries.filter((entry) => entry.clientId === client.id && dayMatches(entry.createdAt, selectedDate));
   const shipmentIds = new Set(clientShipments.map((shipment) => shipment.id));
   const otherEntries = clientEntries.filter((entry) => !(entry.type === "shipment_charge" && entry.shipmentId && shipmentIds.has(entry.shipmentId)));
-  const labelLines = clientShipments.flatMap((shipment) => (shipment.items ?? []).map((item) => {
-    const quantity = Math.max(0, Number(item.quantity) || 0);
-    const unitCost = Math.max(0, Number(item.unitCost) || 0);
-    return {
-      quantity,
-      unitCost,
-      amount: quantity * unitCost,
-    };
-  }));
-  const totalLabelCharges = labelLines.reduce((sum, line) => sum + line.amount, 0);
+  const shipmentAmounts = new Map<string, number>();
+  const shipmentRows = clientShipments.flatMap((shipment) => {
+    const items = shipment.items ?? [];
+    if (items.length) {
+      const amount = items.reduce((sum, item) => sum + Math.max(0, Number(item.unitCost) || 0) * Math.max(0, Number(item.quantity) || 0), 0);
+      shipmentAmounts.set(shipment.id, amount);
+      return items.map((item, index) => {
+        const quantity = Math.max(0, Number(item.quantity) || 0);
+        const unitCost = Math.max(0, Number(item.unitCost) || 0);
+        const productName = isDisplayableProductName(item.productName) ? item.productName.trim() : "Product name unavailable";
+        const customerName = isDisplayableCustomerName(shipment.customerName?.trim() ?? "") ? shipment.customerName.trim() : "Customer name unavailable";
+        const orderReference = [shipment.orderNumber ? `Order ${shipment.orderNumber}` : "", shipment.awb ? `AWB ${shipment.awb}` : ""].filter(Boolean).join(" · ") || "—";
+        return `<tr class="shipment-row"><td>${index === 0 ? escapeHtml(formatDateTime(shipment.createdAt)) : ""}</td><td>${index === 0 ? escapeHtml(customerName) : ""}</td><td>${index === 0 ? escapeHtml(orderReference) : ""}</td><td>${escapeHtml(productName)}${item.sku?.trim() ? `<small>SKU ${escapeHtml(item.sku.trim())}</small>` : ""}</td><td class="amount">${quantity}</td><td class="amount">${escapeHtml(preciseMoney(unitCost))}</td><td class="amount">${escapeHtml(preciseMoney(quantity * unitCost))}</td></tr>`;
+      });
+    }
+    const charges = clientEntries.filter((entry) => entry.type === "shipment_charge" && entry.shipmentId === shipment.id);
+    const amount = Math.max(0, charges.reduce((sum, entry) => sum + (Number(entry.receivableDelta) || 0) - (Number(entry.walletDelta) || 0), 0));
+    shipmentAmounts.set(shipment.id, amount);
+    const customerName = isDisplayableCustomerName(shipment.customerName?.trim() ?? "") ? shipment.customerName.trim() : "Customer name unavailable";
+    const orderReference = [shipment.orderNumber ? `Order ${shipment.orderNumber}` : "", shipment.awb ? `AWB ${shipment.awb}` : ""].filter(Boolean).join(" · ") || "—";
+    return [`<tr class="shipment-row"><td>${escapeHtml(formatDateTime(shipment.createdAt))}</td><td>${escapeHtml(customerName)}</td><td>${escapeHtml(orderReference)}</td><td>Order charge</td><td class="amount">—</td><td class="amount">—</td><td class="amount">${escapeHtml(preciseMoney(amount))}</td></tr>`];
+  }).join("");
+  const totalOrderCharges = Array.from(shipmentAmounts.values()).reduce((sum, amount) => sum + amount, 0);
   const cashReceived = otherEntries.reduce((sum, entry) => sum + Math.max(0, Number(entry.cashDelta) || 0), 0);
   const cashPaid = otherEntries.reduce((sum, entry) => sum + Math.max(0, -(Number(entry.cashDelta) || 0)), 0);
-  const previews = await loadLabelPreviews(clientShipments);
-  const shipmentRows = shipmentRowsForPrint(clientShipments, previews, client);
   const entryRows = otherEntries.map((entry) => {
     const effects = [
       entry.cashDelta ? `Cash ${entry.cashDelta > 0 ? "+" : "−"}${preciseMoney(Math.abs(entry.cashDelta))}` : "",
@@ -834,14 +845,107 @@ async function printDailyClientBill(client: Client, selectedDate: string, shipme
   }).join("");
 
   renderPrintDocument(popup, `<!doctype html><html><head><meta charset="utf-8"><title>Daily account statement - ${escapeHtml(clientDisplayName(client))} - ${escapeHtml(selectedDate)}</title><style>
-    @page{size:A4 landscape;margin:12mm}body{font:12px Arial,sans-serif;color:#1c2633;margin:0}header{border-bottom:2px solid #253b52;padding-bottom:12px;margin-bottom:16px}h1{font-size:21px;margin:0 0 5px}h2{font-size:16px;margin:0;color:#526174}.meta{display:grid;grid-template-columns:1fr 1fr;gap:6px 24px;margin:14px 0}.summary{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:14px 0 20px}.summary div{border:1px solid #d5dce5;border-radius:6px;padding:10px}.summary small{display:block;color:#526174;margin-bottom:4px}.summary strong{font-size:15px}h3{font-size:14px;margin:20px 0 8px}table{width:100%;border-collapse:collapse;font-size:9px}th,td{border-bottom:1px solid #dfe4ea;padding:6px 4px;text-align:left;vertical-align:top}th{background:#f2f5f8}.amount{text-align:right;white-space:nowrap}td small{display:block;color:#526174;margin-top:3px}.label-preview-cell{width:100px}.label-preview{display:block;width:75px;max-height:110px;object-fit:contain;border:1px solid #d5dce5;background:#fff}.note{margin-top:16px;color:#526174;font-size:10px}.actions{margin:0 0 14px}.actions button{padding:9px 14px}.shipment-row{break-inside:avoid}@media print{.actions{display:none}}
-    </style></head><body><div class="actions"><button onclick="window.print()">Print / Save as PDF</button></div><header><h1>Parcel Desk</h1><h2>Daily client account statement · ${escapeHtml(formatInputDate(selectedDate))}</h2></header><div class="meta"><div><strong>Client:</strong> ${escapeHtml(clientDisplayName(client))}</div><div><strong>Panel:</strong> ${escapeHtml(panelDisplayName(client))}</div><div><strong>Contact:</strong> ${escapeHtml(client.contactName?.trim() || client.name?.trim() || "Not set")}</div><div><strong>Email:</strong> ${escapeHtml(client.email?.trim() || "Not set")}</div><div><strong>Statement date:</strong> ${escapeHtml(formatInputDate(selectedDate))}</div><div><strong>Generated:</strong> ${escapeHtml(formatDateTime(new Date()))}</div></div><div class="summary"><div><small>Product charges from labels uploaded</small><strong>${escapeHtml(preciseMoney(totalLabelCharges))}</strong></div><div><small>Payments received that day</small><strong>${escapeHtml(preciseMoney(cashReceived))}</strong></div><div><small>Cash paid out that day</small><strong>${escapeHtml(preciseMoney(cashPaid))}</strong></div></div><h3>Labels / orders uploaded (${clientShipments.length})</h3><table><thead><tr><th>Date / time</th><th>Client</th><th>Product</th><th>Customer</th><th>Order / AWB</th><th>Label preview</th><th class="amount">Qty</th><th class="amount">Unit amount</th><th class="amount">Line total</th></tr></thead><tbody>${shipmentRows || `<tr><td colspan="9">No labels were uploaded for this client on this date.</td></tr>`}</tbody><tfoot><tr><th colspan="8">Total label product charges</th><th class="amount">${escapeHtml(preciseMoney(totalLabelCharges))}</th></tr></tfoot></table><h3>Money ledger entries (${otherEntries.length})</h3><table><thead><tr><th>Date / time</th><th>Entry / details</th><th>Reference</th><th>Account effect</th></tr></thead><tbody>${entryRows || `<tr><td colspan="4">No other money entries were recorded for this client on this date.</td></tr>`}</tbody></table><p class="note">This statement includes label uploads and money ledger entries recorded on the selected date. This is an operational account statement, not a GST tax invoice.</p></body></html>`);
+    @page{size:A4 landscape;margin:12mm}body{font:12px Arial,sans-serif;color:#1c2633;margin:0}header{border-bottom:2px solid #253b52;padding-bottom:12px;margin-bottom:16px}h1{font-size:21px;margin:0 0 5px}h2{font-size:16px;margin:0;color:#526174}.meta{display:grid;grid-template-columns:1fr 1fr;gap:6px 24px;margin:14px 0}.summary{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0 20px}.summary div{border:1px solid #d5dce5;border-radius:6px;padding:10px}.summary small{display:block;color:#526174;margin-bottom:4px}.summary strong{font-size:15px}h3{font-size:14px;margin:20px 0 8px}table{width:100%;border-collapse:collapse;font-size:9px}th,td{border-bottom:1px solid #dfe4ea;padding:6px 4px;text-align:left;vertical-align:top}th{background:#f2f5f8}.amount{text-align:right;white-space:nowrap}td small{display:block;color:#526174;margin-top:3px}.note{margin-top:16px;color:#526174;font-size:10px}.actions{margin:0 0 14px}.actions button{padding:9px 14px}.shipment-row{break-inside:avoid}@media print{.actions{display:none}}
+    </style></head><body><div class="actions"><button onclick="window.print()">Print / Save as PDF</button></div><header><h1>Parcel Desk</h1><h2>Daily client order report · ${escapeHtml(formatInputDate(selectedDate))}</h2></header><div class="meta"><div><strong>Client:</strong> ${escapeHtml(clientDisplayName(client))}</div><div><strong>Panel:</strong> ${escapeHtml(panelDisplayName(client))}</div><div><strong>Contact:</strong> ${escapeHtml(client.contactName?.trim() || client.name?.trim() || "Not set")}</div><div><strong>Email:</strong> ${escapeHtml(client.email?.trim() || "Not set")}</div><div><strong>Report date:</strong> ${escapeHtml(formatInputDate(selectedDate))}</div><div><strong>Generated:</strong> ${escapeHtml(formatDateTime(new Date()))}</div></div><div class="summary"><div><small>Orders received</small><strong>${clientShipments.length}</strong></div><div><small>Product / order charges</small><strong>${escapeHtml(preciseMoney(totalOrderCharges))}</strong></div><div><small>Payments received that day</small><strong>${escapeHtml(preciseMoney(cashReceived))}</strong></div><div><small>Cash paid out that day</small><strong>${escapeHtml(preciseMoney(cashPaid))}</strong></div></div><h3>Order details (${clientShipments.length} orders)</h3><table><thead><tr><th>Date / time</th><th>Customer</th><th>Order / AWB</th><th>Product</th><th class="amount">Qty</th><th class="amount">Unit amount</th><th class="amount">Line total</th></tr></thead><tbody>${shipmentRows || `<tr><td colspan="7">No orders were received for this client on this date.</td></tr>`}</tbody><tfoot><tr><th colspan="6">Total product / order charges</th><th class="amount">${escapeHtml(preciseMoney(totalOrderCharges))}</th></tr></tfoot></table><h3>Money ledger entries (${otherEntries.length})</h3><table><thead><tr><th>Date / time</th><th>Entry / details</th><th>Reference</th><th>Account effect</th></tr></thead><tbody>${entryRows || `<tr><td colspan="4">No other money entries were recorded for this client on this date.</td></tr>`}</tbody></table><p class="note">This report includes orders and money ledger entries recorded on the selected date. This is an operational account report, not a GST tax invoice.</p></body></html>`);
   return true;
 }
 
 type LedgerDisplayRow =
   | { kind: "entry"; key: string; entry: LedgerEntry }
   | { kind: "bulk"; key: string; clientId: string; entries: LedgerEntry[] };
+
+export function DailyReportsPage({ clients, balances, shipments, dailyShipments, entries, dailyEntries, dailyLoading = false, selectedDate, onDateChange, profileRole = "admin" }: {
+  clients: Client[];
+  balances: ClientBalance[];
+  shipments: Shipment[];
+  dailyShipments?: Shipment[];
+  entries: LedgerEntry[];
+  dailyEntries?: LedgerEntry[];
+  dailyLoading?: boolean;
+  selectedDate: string;
+  onDateChange: (value: string) => void;
+  profileRole?: string;
+}) {
+  const [clientFilter, setClientFilter] = useState("all");
+  const [printLoadingClientId, setPrintLoadingClientId] = useState("");
+  const [reportError, setReportError] = useState("");
+  const shipmentsForDate = dailyShipments ?? shipments.filter((shipment) => dayMatches(shipment.createdAt, selectedDate));
+  const entriesForDate = dailyEntries ?? entries.filter((entry) => dayMatches(entry.createdAt, selectedDate));
+  const reports = useMemo(() => clients
+    .filter((client) => clientFilter === "all" || client.id === clientFilter)
+    .map((client) => {
+      const clientShipments = shipmentsForDate.filter((shipment) => shipment.clientId === client.id);
+      const clientEntries = entriesForDate.filter((entry) => entry.clientId === client.id);
+      const products = new Map<string, { name: string; sku: string; quantity: number }>();
+      let productAmount = 0;
+      for (const shipment of clientShipments) {
+        const items = shipment.items ?? [];
+        for (const item of items) {
+          const name = item.productName || "Product name unavailable";
+          const sku = item.sku || "";
+          const key = `${name}:${sku}`;
+          const product = products.get(key) ?? { name, sku, quantity: 0 };
+          product.quantity += Number(item.quantity) || 0;
+          products.set(key, product);
+          productAmount += Math.max(0, Number(item.unitCost) || 0) * Math.max(0, Number(item.quantity) || 0);
+        }
+        if (!items.length) {
+          productAmount += Math.max(0, clientEntries
+            .filter((entry) => entry.type === "shipment_charge" && entry.shipmentId === shipment.id)
+            .reduce((sum, entry) => sum + (Number(entry.receivableDelta) || 0) - (Number(entry.walletDelta) || 0), 0));
+        }
+      }
+      return {
+        client,
+        shipments: clientShipments,
+        entries: clientEntries,
+        products: Array.from(products.values()),
+        productAmount,
+        paidToClient: clientEntries.filter((entry) => entry.type === "client_payment").reduce((sum, entry) => sum + Math.max(-(Number(entry.cashDelta) || 0), 0), 0),
+        currentPayable: balances.find((balance) => balance.clientId === client.id)?.payable ?? 0,
+      };
+    }), [clients, clientFilter, shipmentsForDate, entriesForDate, balances]);
+  const selectedClient = clients.find((client) => client.id === clientFilter);
+
+  async function handlePrintReport(client: Client) {
+    setReportError("");
+    setPrintLoadingClientId(client.id);
+    try {
+      if (!await printDailyClientBill(client, selectedDate, shipmentsForDate, entriesForDate)) {
+        setReportError("Allow pop-ups in your browser to print or save this daily report as PDF.");
+      }
+    } catch (issue) {
+      setReportError(issue instanceof Error ? issue.message : "The daily report could not be prepared.");
+    } finally {
+      setPrintLoadingClientId("");
+    }
+  }
+
+  return <div className="page-stack">
+    <div className="ledger-filters"><label className="filter-select"><span>Client</span><select className="input" value={clientFilter} onChange={(event) => { setClientFilter(event.target.value); setReportError(""); }}><option value="all">All clients</option>{clients.map((client) => <option key={client.id} value={client.id}>{client.businessName || client.name}</option>)}</select></label><label className="date-field"><span>Report date{dailyLoading ? " · updating" : ""}</span><input className="input" type="date" value={selectedDate} onChange={(event) => { onDateChange(event.target.value); setReportError(""); }} /></label><span className="date-range-chip">{formatInputDate(selectedDate)}</span></div>
+    {reportError ? <p className="client-history-error" role="alert">{reportError}</p> : null}
+    <section className="panel-card table-panel"><div className="panel-heading"><div><h3>Daily client order report</h3><p>Orders, product details and amounts for the selected date. Choose a client to print or save their PDF.{dailyLoading ? " Loading daily activity…" : ""}</p></div><span className="date-range-chip">{reports.reduce((sum, report) => sum + report.shipments.length, 0)} orders</span></div>
+      <div className="table-wrap"><table className="data-table"><thead><tr><th>Client / panel</th><th>Orders</th><th>Products / quantities</th><th>Product / order amount</th><th>Paid to client today</th><th>Current due to client</th><th>Report</th></tr></thead><tbody>
+        {reports.map((report) => <Fragment key={report.client.id}>
+          <tr>
+            <td><div className="table-primary">{report.client.businessName || report.client.name}</div><div className="table-secondary">{report.client.panelName}</div></td>
+            <td>{report.shipments.length}</td>
+            <td>{report.products.length ? report.products.map((product) => `${product.name}${product.sku ? ` (${product.sku})` : ""} × ${product.quantity}`).join(" · ") : "No products"}</td>
+            <td className="money-positive">{formatMoney(report.productAmount)}</td>
+            <td>{formatMoney(report.paidToClient)}</td>
+            <td>{formatMoney(report.currentPayable)}</td>
+            <td><button className="button button-secondary button-small" type="button" disabled={dailyLoading || printLoadingClientId !== ""} onClick={() => void handlePrintReport(report.client)}><Download size={13} />{printLoadingClientId === report.client.id ? "Preparing…" : "Print / Save PDF"}</button></td>
+          </tr>
+          {report.shipments.map((shipment) => <tr key={shipment.id} className="ledger-bulk-detail-row">
+            <td colSpan={7}><div className="daily-report-order"><strong>{shipment.orderNumber || "Order not recorded"}{shipment.awb ? ` · AWB ${shipment.awb}` : ""}</strong><span>{shipment.customerName || "Customer not captured"} · {formatDateTime(shipment.createdAt)}</span><span>{(shipment.items ?? []).length ? shipment.items.map((item) => `${item.productName || "Product"}${item.sku ? ` (${item.sku})` : ""} × ${item.quantity} · ${formatMoney(Math.max(0, Number(item.unitCost) || 0) * Math.max(0, Number(item.quantity) || 0))}`).join(" | ") : "Product details unavailable"}</span></div></td>
+          </tr>)}
+        </Fragment>)}
+        {!reports.length ? <tr><td colSpan={7}><EmptyState title={profileRole === "client" ? "No report available" : "No clients available"} text={profileRole === "client" ? "There is no client report available for this account." : "Daily reports will appear here when a client is connected."} /></td></tr> : null}
+      </tbody></table></div>
+    </section>
+    {clientFilter !== "all" && selectedClient && !reports[0]?.shipments.length ? <p className="data-note">No orders were received for {selectedClient.businessName || selectedClient.name} on {formatInputDate(selectedDate)}.</p> : null}
+  </div>;
+}
 
 function groupLabelCharges(entries: LedgerEntry[], selectedDate: string): LedgerDisplayRow[] {
   const groupedCharges = new Map<string, LedgerEntry[]>();
@@ -905,7 +1009,8 @@ export function LedgerPage({ clients, balances, shipments, dailyShipments, entri
       const products = new Map<string, { name: string; sku: string; quantity: number }>();
       let productAmount = 0;
       for (const shipment of clientShipments) {
-        for (const item of shipment.items ?? []) {
+        const items = shipment.items ?? [];
+        for (const item of items) {
           const name = item.productName || "Product name unavailable";
           const sku = item.sku || "";
           const key = `${name}:${sku}`;
@@ -913,6 +1018,11 @@ export function LedgerPage({ clients, balances, shipments, dailyShipments, entri
           product.quantity += Number(item.quantity) || 0;
           products.set(key, product);
           productAmount += Math.max(0, Number(item.unitCost) || 0) * Math.max(0, Number(item.quantity) || 0);
+        }
+        if (!items.length) {
+          productAmount += Math.max(0, clientEntries
+            .filter((entry) => entry.type === "shipment_charge" && entry.shipmentId === shipment.id)
+            .reduce((sum, entry) => sum + (Number(entry.receivableDelta) || 0) - (Number(entry.walletDelta) || 0), 0));
         }
       }
       return {
@@ -968,8 +1078,8 @@ export function LedgerPage({ clients, balances, shipments, dailyShipments, entri
     <div className="ledger-filters"><label className="filter-select"><span>Client</span><select className="input" value={clientFilter} onChange={(event) => { setClientFilter(event.target.value); setStatementError(""); }}><option value="all">All clients</option>{clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}</select></label><label className="filter-select"><span>Show entries</span><select className="input" value={entryView} onChange={(event) => setEntryView(event.target.value as "day" | "payments")}><option value="day">Selected date</option><option value="payments">All client payments</option></select></label><label className="date-field"><span>{entryView === "payments" ? "Summary date" : "Activity date"}{dailyLoading ? " · updating" : ""}</span><input className="input" type="date" value={selectedDate} onChange={(event) => { onDateChange(event.target.value); setStatementError(""); }} /></label><button className="button button-secondary daily-bill-button" type="button" disabled={!selectedStatementClient || dailyLoading || dailyPrintLoading} onClick={() => void handlePrintDailyBill()}><Download size={15} />{dailyPrintLoading ? "Preparing PDF…" : selectedStatementClient ? "Download daily bill / PDF" : "Select a client for daily bill"}</button></div>
     {statementError ? <p className="client-history-error" role="alert">{statementError}</p> : null}
     <div className="stat-grid stat-grid-five"><StatCard label="Received that day" value={formatMoney(cashIn)} detail={isClient ? "Payments recorded for your account" : "Cash received / settlements"} icon={<ArrowDownLeft size={19} />} tone="green" /><StatCard label="Paid that day" value={formatMoney(cashOut)} detail={isClient ? "Payouts recorded for your account" : "Cash paid out"} icon={<ArrowUpRight size={19} />} tone="rose" /><StatCard label={isClient ? "Available for payout" : "Current due to clients"} value={formatMoney(totalPayable)} detail="Current payable balance" icon={<WalletCards size={19} />} tone="blue" /><StatCard label={isClient ? "Due from you" : "Current due from clients"} value={formatMoney(totalReceivable)} detail="Current receivable balance" icon={<ClipboardList size={19} />} tone="amber" /><StatCard label={isClient ? "Prepaid wallet" : "Total client wallets"} value={formatMoney(totalWallet)} detail="Wallet balance after label charges" icon={<WalletCards size={19} />} tone="violet" /></div>
-    <section className="panel-card table-panel"><div className="panel-heading"><div><h3>Daily client order report</h3><p>{formatInputDate(selectedDate)} · Product amount is unit cost × quantity; current payable is shown separately.{dailyLoading ? " Loading daily activity…" : ""}</p></div><span className="date-range-chip">{dailyClientReports.length} client{dailyClientReports.length === 1 ? "" : "s"}</span></div>
-      <div className="table-wrap"><table className="data-table"><thead><tr><th>Client / panel</th><th>Orders</th><th>Products / quantities</th><th>Product amount</th><th>Paid to client today</th><th>Current due to client</th><th>Report</th></tr></thead><tbody>
+    <section className="panel-card table-panel"><div className="panel-heading"><div><h3>Daily client order report</h3><p>{formatInputDate(selectedDate)} · Product amount is unit cost × quantity; order charges are included when product details are missing. Current payable is shown separately.{dailyLoading ? " Loading daily activity…" : ""}</p></div><span className="date-range-chip">{dailyClientReports.length} client{dailyClientReports.length === 1 ? "" : "s"}</span></div>
+      <div className="table-wrap"><table className="data-table"><thead><tr><th>Client / panel</th><th>Orders</th><th>Products / quantities</th><th>Product / order amount</th><th>Paid to client today</th><th>Current due to client</th><th>Report</th></tr></thead><tbody>
         {dailyClientReports.map((report) => {
           const expanded = expandedDailyClients.has(report.client.id);
           return <Fragment key={report.client.id}>
