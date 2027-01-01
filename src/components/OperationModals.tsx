@@ -1,7 +1,7 @@
 import { Check, Copy, FileImage, FileVideo, KeyRound, LoaderCircle, Plus, Trash2, UploadCloud, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { ReactNode } from "react";
-import { createClient, createLedgerEntry, createReturnRecord, deleteUploadedFile, getProtectedFileUrl, lookupShipmentByTrackingCode, PRIVATE_STORAGE_ENABLED, newReturnId, normalizeAwb, receiveStock, RETURN_PROCESSING_FEE, updateClientDetails, updateShipmentDetails, uploadReturnFile } from "../lib/data";
+import { createClient, createLedgerEntry, createReturnRecord, deleteUploadedFile, getProtectedFileUrl, lookupShipmentByTrackingCode, PRIVATE_STORAGE_ENABLED, newReturnId, normalizeAwb, productPriceDefaultKey, receiveStock, RETURN_PROCESSING_FEE, updateClientDetails, updateShipmentDetails, uploadReturnFile } from "../lib/data";
 import { saveClientLogin } from "../lib/clientLogin";
 import type { Client, EvidenceFile, LedgerEntry, LedgerType, ReturnCondition, ReturnRecord, Shipment, StockProduct, StockReceipt, UserProfile } from "../lib/types";
 
@@ -115,6 +115,147 @@ export function BulkDeleteShipmentsModal({ shipments, clients, returns, ledgerEn
       <label className="bulk-delete-confirm"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} disabled={busy || readyItems.length === 0} /><span>I checked the tracking IDs. Permanently delete eligible orders and reverse their linked shipment charges.</span></label>
       {error ? <div className="form-error" role="alert">{error}</div> : null}
       <footer className="modal-footer"><button className="button button-secondary" type="button" onClick={close} disabled={busy}>Close</button><button className="button button-secondary danger-button" type="submit" disabled={busy || !confirmed || readyItems.length === 0 || parsedIds.ids.length > 100}>{busy ? <><LoaderCircle className="spin" size={16} /> Processing…</> : <><Trash2 size={15} /> Delete {readyItems.length} orders</>}</button></footer>
+    </form>
+  </Modal>;
+}
+
+export function BulkPriceUpdateModal({ shipments, onClose, onSaved }: { shipments: Shipment[]; onClose: () => void; onSaved: () => Promise<void> }) {
+  const products = useMemo(() => {
+    const grouped = new Map<string, { id: string; productName: string; sku: string; prices: number[]; shipmentIds: Set<string>; itemCount: number }>();
+    for (const shipment of shipments) {
+      for (const item of shipment.items ?? []) {
+        const id = productPriceDefaultKey(item.sku, item.productName);
+        const product = grouped.get(id) ?? {
+          id,
+          productName: item.productName.trim() || "Product name unavailable",
+          sku: item.sku.trim(),
+          prices: [],
+          shipmentIds: new Set<string>(),
+          itemCount: 0,
+        };
+        product.prices.push(Math.max(0, Number(item.unitCost) || 0));
+        product.shipmentIds.add(shipment.id);
+        product.itemCount += 1;
+        grouped.set(id, product);
+      }
+    }
+    return [...grouped.values()].sort((left, right) => left.productName.localeCompare(right.productName));
+  }, [shipments]);
+  const [prices, setPrices] = useState<Record<string, string>>({});
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState("");
+  const [error, setError] = useState("");
+
+  const requestedPrices = useMemo(() => {
+    const next = new Map<string, number>();
+    for (const product of products) {
+      const value = prices[product.id]?.trim();
+      if (!value) continue;
+      const parsed = Number(value);
+      if (Number.isFinite(parsed) && parsed >= 0) next.set(product.id, parsed);
+    }
+    return next;
+  }, [prices, products]);
+  const affectedShipments = useMemo(() => shipments.filter((shipment) =>
+    (shipment.items ?? []).some((item) => {
+      const price = requestedPrices.get(productPriceDefaultKey(item.sku, item.productName));
+      return price !== undefined && price !== Number(item.unitCost);
+    }),
+  ), [requestedPrices, shipments]);
+  const changedLines = useMemo(() => affectedShipments.reduce((total, shipment) => total + (shipment.items ?? []).filter((item) => {
+    const price = requestedPrices.get(productPriceDefaultKey(item.sku, item.productName));
+    return price !== undefined && price !== Number(item.unitCost);
+  }).length, 0), [affectedShipments, requestedPrices]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError("");
+    const invalidPrice = products.some((product) => {
+      const value = prices[product.id]?.trim();
+      return Boolean(value) && (!Number.isFinite(Number(value)) || Number(value) < 0);
+    });
+    if (invalidPrice) {
+      setError("Enter a valid price of zero or more for each product you want to update.");
+      return;
+    }
+    if (!confirmed) {
+      setError("Confirm that you want to update saved order prices and linked client balances.");
+      return;
+    }
+    if (!affectedShipments.length) {
+      setError("Enter at least one new price that differs from the current price.");
+      return;
+    }
+
+    setBusy(true);
+    let updated = 0;
+    let failure = "";
+    try {
+      for (const shipment of affectedShipments) {
+        const items = (shipment.items ?? []).map((item) => {
+          const price = requestedPrices.get(productPriceDefaultKey(item.sku, item.productName));
+          return price !== undefined && price !== Number(item.unitCost) ? { ...item, unitCost: price } : item;
+        });
+        await updateShipmentDetails(shipment.id, {
+          orderNumber: shipment.orderNumber,
+          subOrderNumber: shipment.subOrderNumber ?? "",
+          courier: shipment.courier ?? "",
+          customerName: shipment.customerName,
+          customerAddress: shipment.customerAddress,
+          customerPhone: shipment.customerPhone ?? "",
+          items,
+          invoiceTotal: shipment.invoiceTotal,
+          status: shipment.status,
+        });
+        updated += 1;
+        setProgress(`Updated ${updated} of ${affectedShipments.length} orders…`);
+      }
+    } catch (issue) {
+      failure = issue instanceof Error ? issue.message : "The price update failed.";
+    }
+
+    try {
+      if (updated > 0) await onSaved();
+    } catch (issue) {
+      failure = failure || (issue instanceof Error ? issue.message : "The updated orders could not be refreshed.");
+    }
+    setBusy(false);
+    if (failure) {
+      setError(updated > 0
+        ? `Stopped after updating ${updated} of ${affectedShipments.length} orders. Earlier changes were saved; retry to finish. ${failure}`
+        : failure);
+      return;
+    }
+    onClose();
+  }
+
+  const close = () => {
+    if (!busy) onClose();
+  };
+
+  return <Modal title="Bulk edit product prices" description="Set a new unit price for any products below. It will update every saved order containing that product." onClose={close} wide>
+    <form className="modal-form" onSubmit={(event) => void submit(event)}>
+      {products.length ? <div className="table-wrap">
+        <table className="data-table">
+          <thead><tr><th>Product</th><th>Current unit price</th><th>Orders / items</th><th>New unit price ₹</th></tr></thead>
+          <tbody>{products.map((product) => {
+            const minPrice = Math.min(...product.prices);
+            const maxPrice = Math.max(...product.prices);
+            return <tr key={product.id}>
+              <td><div className="table-primary">{product.productName}</div><div className="table-secondary">{product.sku ? `SKU ${product.sku}` : "No SKU"}</div></td>
+              <td>{minPrice === maxPrice ? formatRupees(minPrice) : `${formatRupees(minPrice)}–${formatRupees(maxPrice)}`}</td>
+              <td>{product.shipmentIds.size} orders · {product.itemCount} items</td>
+              <td><input className="input" type="number" min="0" step="0.01" value={prices[product.id] ?? ""} onChange={(event) => { setPrices((current) => ({ ...current, [product.id]: event.target.value })); setConfirmed(false); setError(""); }} placeholder="Leave unchanged" aria-label={`New unit price for ${product.productName}`} disabled={busy} /></td>
+            </tr>;
+          })}</tbody>
+        </table>
+      </div> : <div className="empty-state"><strong>No products found</strong><span>Saved orders do not have product details to update.</span></div>}
+      <div className="hint-box"><strong>{affectedShipments.length} orders · {changedLines} product items</strong><span>Updating saved order prices also adjusts linked client wallet balances and creates correction entries where applicable. New label price defaults are not changed.</span></div>
+      {progress ? <p className="client-history-status" role="status">{progress}</p> : null}
+      <label className="bulk-delete-confirm"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} disabled={busy || affectedShipments.length === 0} /><span>I understand this changes saved order amounts and may adjust client balances.</span></label>
+      {error ? <div className="form-error" role="alert">{error}</div> : null}
+      <footer className="modal-footer"><button className="button button-secondary" type="button" onClick={close} disabled={busy}>Cancel</button><button className="button button-primary" type="submit" disabled={busy || products.length === 0 || !affectedShipments.length || !confirmed}>{busy ? <><LoaderCircle className="spin" size={16} /> Updating…</> : <><Check size={15} /> Update {affectedShipments.length} orders</>}</button></footer>
     </form>
   </Modal>;
 }

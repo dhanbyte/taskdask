@@ -389,7 +389,7 @@ export function DashboardPage({ clients, balances, shipments, returns, ledgerEnt
   </div>;
 }
 
-export function OrdersPage({ shipments, clients, canManage, canUpload = canManage, search, trackingLookupStatus = "idle", trackingLookupMessage = "", onSearch, onUpload, onRecoverNames, onBulkLabelPdf, onBulkDelete, onEdit, onDelete, onReturn, hasReturn, onDownloadLabel }: {
+export function OrdersPage({ shipments, clients, canManage, canUpload = canManage, search, trackingLookupStatus = "idle", trackingLookupMessage = "", onSearch, onUpload, onRecoverNames, onBulkLabelPdf, onBulkPriceEdit, onBulkDelete, onEdit, onDelete, onReturn, hasReturn, onDownloadLabel }: {
   shipments: Shipment[];
   clients: Client[];
   canManage: boolean;
@@ -401,6 +401,7 @@ export function OrdersPage({ shipments, clients, canManage, canUpload = canManag
   onUpload: () => void;
   onRecoverNames?: () => void;
   onBulkLabelPdf?: () => void;
+  onBulkPriceEdit?: () => void;
   onBulkDelete?: () => void;
   onEdit: (shipment: Shipment) => void;
   onDelete?: (shipment: Shipment) => void;
@@ -435,7 +436,7 @@ export function OrdersPage({ shipments, clients, canManage, canUpload = canManag
   }, [pageCount]);
 
   return <div className="page-stack">
-    <div className="page-toolbar"><div className="search-box"><Search size={17} /><input aria-label="Search orders" placeholder="Search order, AWB, SKU or customer" value={search} onChange={(event) => onSearch(event.target.value)} /></div>{canUpload || onRecoverNames || onBulkLabelPdf || onBulkDelete ? <div className="page-toolbar-actions">{onBulkLabelPdf ? <button className="button button-secondary" type="button" onClick={onBulkLabelPdf}><Download size={15} />Bulk label PDF</button> : null}{onBulkDelete ? <button className="button button-secondary danger-button" type="button" onClick={onBulkDelete}><Trash2 size={15} />Bulk delete by AWB</button> : null}{onRecoverNames ? <button className="button button-secondary" type="button" onClick={onRecoverNames}><ScanSearch size={15} />Recover names from labels</button> : null}{canUpload ? <button className="button button-primary" type="button" onClick={onUpload}><Plus size={17} />Upload label</button> : null}</div> : null}</div>
+    <div className="page-toolbar"><div className="search-box"><Search size={17} /><input aria-label="Search orders" placeholder="Search order, AWB, SKU or customer" value={search} onChange={(event) => onSearch(event.target.value)} /></div>{canUpload || onRecoverNames || onBulkLabelPdf || onBulkPriceEdit || onBulkDelete ? <div className="page-toolbar-actions">{onBulkLabelPdf ? <button className="button button-secondary" type="button" onClick={onBulkLabelPdf}><Download size={15} />Bulk label PDF</button> : null}{onBulkPriceEdit ? <button className="button button-secondary" type="button" onClick={onBulkPriceEdit}><Pencil size={15} />Bulk edit prices</button> : null}{onBulkDelete ? <button className="button button-secondary danger-button" type="button" onClick={onBulkDelete}><Trash2 size={15} />Bulk delete by AWB</button> : null}{onRecoverNames ? <button className="button button-secondary" type="button" onClick={onRecoverNames}><ScanSearch size={15} />Recover names from labels</button> : null}{canUpload ? <button className="button button-primary" type="button" onClick={onUpload}><Plus size={17} />Upload label</button> : null}</div> : null}</div>
     {trackingLookupStatus === "searching" ? <p className="client-history-status" role="status">Searching all saved orders for this tracking ID…</p> : null}
     {trackingLookupStatus === "not-found" ? <p className="data-note" role="status">{trackingLookupMessage}</p> : null}
     {trackingLookupStatus === "error" ? <p className="client-history-error" role="alert">{trackingLookupMessage}</p> : null}
